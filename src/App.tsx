@@ -11,16 +11,19 @@ import {
 } from 'lucide-react';
 import { CockpitDamageOverlay } from './components/CockpitDamageOverlay';
 import {
+  BossHealthBarHud,
   HudActionButtons,
   MobileControlsHud,
   ScoreComboHud,
   ShieldsHullHud,
+  UpgradesHud,
   WaveBannerHud,
   WaveOverdriveHud,
 } from './components/GameHud';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleLockup } from './components/TitleLockup';
 import { TutorialModal } from './components/TutorialModal';
+import { UpgradeModal } from './components/UpgradeModal';
 import { LORE_ENTRIES, getLoreText } from './data/lore';
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS, GameAudio } from './game/audio';
 import { SolarisEngine } from './game/engine';
@@ -40,6 +43,7 @@ import {
   KeyboardControlSettings,
   MobileControlSettings,
   TouchPoint,
+  UpgradeId,
   formatBindingPair,
   formatMovementLabel,
 } from './game/types';
@@ -195,6 +199,9 @@ function loadGameplaySettings(): GameplaySettings {
   }
 }
 
+const EMPTY_UPGRADE_CHOICES: readonly UpgradeId[] = [];
+const EMPTY_UPGRADES: Readonly<Record<string, number>> = {};
+
 const INITIAL_HUD: HudSnapshot = {
   state: 'TITLE_MENU',
   score: 0,
@@ -216,6 +223,14 @@ const INITIAL_HUD: HudSnapshot = {
   repairAnimRatio: 0,
   repairPulseId: 0,
   hullHealProgress: 0,
+  isBoss: false,
+  bossKind: null,
+  bossHpRatio: 0,
+  bossPhase: 1,
+  upgradeTier: null,
+  upgradeChoices: EMPTY_UPGRADE_CHOICES,
+  upgrades: EMPTY_UPGRADES,
+  upgradesVersion: 0,
 };
 
 function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
@@ -239,7 +254,14 @@ function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
     a.damagePulseId === b.damagePulseId &&
     a.repairAnimRatio === b.repairAnimRatio &&
     a.repairPulseId === b.repairPulseId &&
-    a.hullHealProgress === b.hullHealProgress
+    a.hullHealProgress === b.hullHealProgress &&
+    a.isBoss === b.isBoss &&
+    a.bossKind === b.bossKind &&
+    a.bossHpRatio === b.bossHpRatio &&
+    a.bossPhase === b.bossPhase &&
+    a.upgradeTier === b.upgradeTier &&
+    a.upgradeChoices === b.upgradeChoices &&
+    a.upgradesVersion === b.upgradesVersion
   );
 }
 
@@ -639,10 +661,15 @@ export default function App() {
     engineRef.current?.togglePause();
   }, [disableFutureTutorial]);
 
+  const handleSelectUpgrade = useCallback((id: UpgradeId) => {
+    engineRef.current?.selectUpgrade(id);
+  }, []);
+
   const isPlaying = hud.state === 'PLAYING';
   const isTitle = hud.state === 'TITLE_MENU';
   const isCutscene = hud.state === 'INTRO_CUTSCENE';
   const isPaused = hud.state === 'PAUSED';
+  const isUpgrade = hud.state === 'UPGRADE';
   const isGameOver = hud.state === 'GAME_OVER';
   const warningActive = isPlaying && hud.hp > 0 && hud.hp <= 2;
 
@@ -845,44 +872,64 @@ export default function App() {
       {!isTitle && !isCutscene && (
         <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6">
           {/* Top Perimeter HUD (3-column grid keeps Wave & Overdrive mathematically centered, never remounted on damage) */}
-          <div className="grid grid-cols-3 items-start gap-2 sm:gap-4">
-            <ScoreComboHud
-              score={hud.score}
-              combo={hud.combo}
-              comboTimerRatio={hud.comboTimerRatio}
-              highScore={hud.highScore}
-              hudScale={hudScale}
-            />
+          <div className="flex flex-col gap-1.5 sm:gap-2">
+            <div className="grid grid-cols-3 items-start gap-2 sm:gap-4">
+              <div className="justify-self-start flex flex-col items-start gap-1 min-w-0 max-w-full">
+                <ScoreComboHud
+                  score={hud.score}
+                  combo={hud.combo}
+                  comboTimerRatio={hud.comboTimerRatio}
+                  highScore={hud.highScore}
+                  hudScale={hudScale}
+                />
+                {hud.upgradesVersion > 0 && (
+                  <UpgradesHud
+                    upgrades={hud.upgrades}
+                    upgradesVersion={hud.upgradesVersion}
+                    hudScale={hudScale}
+                  />
+                )}
+              </div>
 
-            <WaveOverdriveHud
-              wave={hud.wave}
-              overdriveActive={hud.overdriveActive}
-              overdriveRatio={hud.overdriveRatio}
-              warningActive={warningActive}
-              isCriticalHp={hud.hp === 1}
-              hudScale={hudScale}
-            />
-
-            {/* Top-Right: Shields + Progressive Repair Indicator + Audio/Pause controls (>= 44px touch targets on mobile) */}
-            <div className="justify-self-end flex flex-wrap-reverse items-center justify-end gap-2 sm:gap-3 min-w-0 max-w-full">
-              <ShieldsHullHud
-                hp={hud.hp}
-                maxHp={hud.maxHp}
-                damageFlashRatio={hud.damageFlashRatio}
-                repairAnimRatio={hud.repairAnimRatio}
-                repairPulseId={hud.repairPulseId}
-                hullHealProgress={hud.hullHealProgress}
+              <WaveOverdriveHud
+                wave={hud.wave}
+                overdriveActive={hud.overdriveActive}
+                overdriveRatio={hud.overdriveRatio}
+                warningActive={warningActive}
+                isCriticalHp={hud.hp === 1}
                 hudScale={hudScale}
               />
 
-              <HudActionButtons
-                isTouch={isTouch}
-                isPaused={isPaused}
-                onOpenSettings={handleOpenSettings}
-                onTogglePause={handleTogglePause}
-                onHover={playHover}
-              />
+              {/* Top-Right: Shields + Progressive Repair Indicator + Audio/Pause controls (>= 44px touch targets on mobile) */}
+              <div className="justify-self-end flex flex-wrap-reverse items-center justify-end gap-2 sm:gap-3 min-w-0 max-w-full">
+                <ShieldsHullHud
+                  hp={hud.hp}
+                  maxHp={hud.maxHp}
+                  damageFlashRatio={hud.damageFlashRatio}
+                  repairAnimRatio={hud.repairAnimRatio}
+                  repairPulseId={hud.repairPulseId}
+                  hullHealProgress={hud.hullHealProgress}
+                  hudScale={hudScale}
+                />
+
+                <HudActionButtons
+                  isTouch={isTouch}
+                  isPaused={isPaused}
+                  onOpenSettings={handleOpenSettings}
+                  onTogglePause={handleTogglePause}
+                  onHover={playHover}
+                />
+              </div>
             </div>
+
+            {hud.isBoss && hud.bossKind !== null && (
+              <BossHealthBarHud
+                bossKind={hud.bossKind}
+                bossHpRatio={hud.bossHpRatio}
+                bossPhase={hud.bossPhase}
+                hudScale={hudScale}
+              />
+            )}
           </div>
 
           {/* Non-blocking Wave Transition Banner */}
@@ -906,6 +953,17 @@ export default function App() {
             <div />
           )}
         </div>
+      )}
+
+      {/* UPGRADE SELECTION MODAL (Between Boss Waves) */}
+      {isUpgrade && hud.upgradeTier !== null && hud.upgradeChoices.length > 0 && !showSettings && (
+        <UpgradeModal
+          tier={hud.upgradeTier}
+          choices={hud.upgradeChoices}
+          upgrades={hud.upgrades}
+          onSelect={handleSelectUpgrade}
+          onHover={playHover}
+        />
       )}
 
       {/* PAUSE MODAL */}

@@ -1,7 +1,8 @@
 import playerFrontSpriteUrl from '../assets/images/solaris_cockpit_closeup.png';
-import type { Lang } from '../i18n';
+import { translate, type Lang } from '../i18n';
 import { GameAudio } from './audio';
 import {
+  BossKind,
   Bullet,
   DEFAULT_GRAPHICS_SETTINGS,
   DEFAULT_KEYBOARD_CONTROL_SETTINGS,
@@ -23,6 +24,9 @@ import {
   Shockwave,
   Spark,
   Star,
+  UPGRADE_CATALOG,
+  UpgradeId,
+  UpgradeTier,
 } from './types';
 
 const HIGH_SCORE_KEY = 'solaris_highscore_v1';
@@ -32,6 +36,29 @@ const ENEMY_POOL_SIZE = 64;
 const BULLET_POOL_SIZE = 160;
 const SPARK_POOL_SIZE = 96;
 const FLOATING_TEXT_POOL_SIZE = 48;
+const DASH_TRAIL_POOL_SIZE = 28;
+const CUTSCENE_TRAIL_MAX = 18;
+const DECOMPRESSION_RUPTURE_TIMES = [0.32, 0.66, 0.94] as const;
+
+// Tunable Boss & Mini Boss parameters
+const MINI_BOSS_BASE_HP = 40;
+const MINI_BOSS_HP_STEP = 12;
+const MINI_BOSS_RADIUS = 34;
+const MINI_BOSS_SPEED = 78;
+const MINI_BOSS_WINDUP = 0.7;
+const MINI_BOSS_SCORE_PER_TIER = 600;
+
+const BOSS_BASE_HP = 120;
+const BOSS_HP_STEP = 40;
+const BOSS_RADIUS = 52;
+const BOSS_SPEED = 66;
+const BOSS_WINDUP = 0.75;
+const BOSS_SCORE_PER_TIER = 1500;
+
+const BOSS_DEATH_DELAY = 1.2;
+const BOSS_EXPLOSION_TIMES = [0, 0.38, 0.76] as const;
+const EMPTY_UPGRADE_CHOICES: readonly UpgradeId[] = [];
+const EMPTY_UPGRADES: Readonly<Record<string, number>> = {};
 
 const SPRITE_URLS = {
   PLAYER: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
@@ -46,6 +73,72 @@ type SpritePair = {
   normal: HTMLCanvasElement;
   flash: HTMLCanvasElement;
 };
+
+const CUTSCENE_SHIP_TOP_URL = '/assets/ship/ship_top.png';
+
+type Act1ShipViewKey = 'front34' | 'side' | 'rear34' | 'rear';
+
+const CUTSCENE_ACT1_URLS: Record<Act1ShipViewKey, string> = {
+  front34: '/assets/ship/ship_front34.png',
+  side: '/assets/ship/ship_side.png',
+  rear34: '/assets/ship/ship_rear34.png',
+  rear: '/assets/ship/ship_rear.png',
+};
+
+// Relative px-per-unit scale factors (with ship_top.png = 1.0)
+const CUTSCENE_ACT1_SCALE_FACTORS: Record<Act1ShipViewKey, number> = {
+  front34: 1.30,
+  side: 1.335,
+  rear34: 1.30,
+  rear: 1.252,
+};
+
+// Normalized thruster glow specs (0..1 within image bounds).
+// Note: rear34 uses mirrored x (1 - rawX) because rear34Flipped is horizontally flipped.
+const CUTSCENE_ACT1_NOZZLES: Record<
+  Act1ShipViewKey,
+  {
+    readonly behindHull: boolean;
+    readonly points: readonly { readonly x: number; readonly y: number; readonly r: number }[];
+  }
+> = {
+  front34: {
+    behindHull: true,
+    points: [{ x: 0.880, y: 0.360, r: 0.034 }],
+  },
+  side: {
+    behindHull: true,
+    points: [{ x: 0.955, y: 0.450, r: 0.036 }],
+  },
+  rear34: {
+    behindHull: false,
+    points: [
+      { x: 1 - 0.068, y: 0.586, r: 0.042 },
+      { x: 1 - 0.166, y: 0.519, r: 0.042 },
+      { x: 1 - 0.113, y: 0.694, r: 0.044 },
+      { x: 1 - 0.246, y: 0.770, r: 0.052 },
+      { x: 1 - 0.556, y: 0.870, r: 0.046 },
+    ],
+  },
+  rear: {
+    behindHull: false,
+    points: [
+      { x: 0.264, y: 0.721, r: 0.045 },
+      { x: 0.736, y: 0.721, r: 0.045 },
+      { x: 0.447, y: 0.497, r: 0.045 },
+      { x: 0.553, y: 0.497, r: 0.045 },
+      { x: 0.500, y: 0.808, r: 0.065 },
+    ],
+  },
+};
+
+const CUTSCENE_TOP_NOZZLES: readonly { readonly x: number; readonly y: number; readonly r: number }[] = [
+  { x: 0.255, y: 0.880, r: 0.048 }, // left wing pod
+  { x: 0.395, y: 0.946, r: 0.052 }, // inner-left middle
+  { x: 0.500, y: 0.986, r: 0.068 }, // center main nozzle
+  { x: 0.605, y: 0.946, r: 0.052 }, // inner-right middle
+  { x: 0.745, y: 0.880, r: 0.048 }, // right wing pod
+];
 
 const PALETTE = {
   bgDeep: '#0B1320',
@@ -127,6 +220,20 @@ export class SolarisEngine {
   private hullHealProgress = 0;
   private ambientTime = 0;
 
+  // Boss death staging & run-only upgrades (zero per-frame allocations)
+  private bossDeathTimer = 0;
+  private bossDeathX = 0;
+  private bossDeathY = 0;
+  private bossDeathKind: BossKind = 'MINI_BOSS';
+  private bossDeathSubIndex = 0;
+  private upgrades: Record<string, number> = {};
+  private upgradesVersion = 0;
+  private upgradeTier: UpgradeTier | null = null;
+  private upgradeChoices: UpgradeId[] = [];
+  private readonly upgradeCandidateScratch: UpgradeId[] = [];
+  private emergencyRepairCooldownWaves = 0;
+  private dashTrailSpawnAccum = 0;
+
   // Dramatic Player Destruction Sequence
   private playerDying = false;
   private playerDetonated = false;
@@ -200,6 +307,16 @@ export class SolarisEngine {
   // Cached transparent sprites (normal + ivory hit-flash silhouette)
   private sprites: Partial<Record<keyof typeof SPRITE_URLS, SpritePair>> = {};
   private glowSpriteCache = new Map<string, HTMLCanvasElement>();
+  private cutsceneTopImage: HTMLImageElement | null = null;
+  private cutsceneAct1Views: Partial<
+    Record<Act1ShipViewKey, { source: HTMLImageElement | HTMLCanvasElement; w: number; h: number }>
+  > = {};
+  private cutsceneAct1Ready = false;
+  private cutsceneAct1Failed = false;
+  private cutsceneBeamSprites: HTMLCanvasElement[] | null = null;
+  private cutsceneRingSprites: HTMLCanvasElement[] | null = null;
+  private cutsceneBoltSprite: HTMLCanvasElement | null = null;
+  private cutsceneVigCache: { canvas: HTMLCanvasElement; w: number; h: number } | null = null;
 
   // Entities & Object Pools (pre-allocated to eliminate runtime GC pauses)
   private nextEnemyId = 1;
@@ -215,6 +332,16 @@ export class SolarisEngine {
   private particleCursor = 0;
   private shockwaves: Shockwave[] = [];
   private shockwaveCursor = 0;
+  private readonly dashTrailPool: Array<{
+    active: boolean;
+    x: number;
+    y: number;
+    radius: number;
+    life: number;
+    maxLife: number;
+    damage: number;
+  }> = [];
+  private dashTrailCursor = 0;
   private pointerScratch = { x: 0, y: 0 };
   private stars: Star[] = [];
   private warpStreaks: Array<{
@@ -289,8 +416,14 @@ export class SolarisEngine {
     { active: false, x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0 },
     { active: false, x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0 },
   ];
-  private cutsceneTrail: Array<{ x: number; y: number }> = [];
+  private readonly cutsceneTrail: Array<{ x: number; y: number }> = Array.from(
+    { length: CUTSCENE_TRAIL_MAX },
+    () => ({ x: 0, y: 0 })
+  );
+  private cutsceneTrailHead = 0;
+  private cutsceneTrailCount = 0;
   private cutsceneTrailTimer = 0;
+  private readonly act2PoseScratch = { x: 0, y: 0, angle: 0 };
 
   // Randomized per-match Combat Zone Scenery (guaranteed dispersed & non-overlapping)
   private combatNebula: {
@@ -398,6 +531,30 @@ export class SolarisEngine {
       }
   > = [];
 
+  private sceneryBodyCaches: Array<
+    | {
+        kind: 'simple';
+        br: number;
+        quality: EffectiveQuality;
+        dpr: number;
+        canvas: HTMLCanvasElement;
+        halfSize: number;
+      }
+    | {
+        kind: 'black_hole';
+        br: number;
+        quality: EffectiveQuality;
+        dpr: number;
+        halfSize: number;
+        backCanvas: HTMLCanvasElement;
+        frontCanvas: HTMLCanvasElement;
+        streakCanvas: HTMLCanvasElement | null;
+        streakHalfW: number;
+        streakHalfH: number;
+      }
+    | null
+  > = [];
+
   constructor(
     canvas: HTMLCanvasElement,
     audio: GameAudio,
@@ -444,6 +601,10 @@ export class SolarisEngine {
         aiTimer: 0,
         targetAngle: 0,
         spin: 0,
+        phase: 1,
+        bossKind: undefined,
+        patternIndex: 0,
+        dashHitCooldown: 0,
       });
     }
     for (let i = 0; i < BULLET_POOL_SIZE; i++) {
@@ -457,6 +618,9 @@ export class SolarisEngine {
         fromPlayer: true,
         life: 0,
         color: PALETTE.brass,
+        pierceLeft: 0,
+        lastHitEnemyId: 0,
+        prevHitEnemyId: 0,
       });
     }
     for (let i = 0; i < SPARK_POOL_SIZE; i++) {
@@ -514,6 +678,17 @@ export class SolarisEngine {
         rotation: 0,
       });
     }
+    for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
+      this.dashTrailPool.push({
+        active: false,
+        x: 0,
+        y: 0,
+        radius: 20,
+        life: 0,
+        maxLife: 0.75,
+        damage: 1,
+      });
+    }
 
     this.resize();
     this.initStars();
@@ -551,6 +726,91 @@ export class SolarisEngine {
       const targetSize = key === 'PLAYER_FRONT' ? 768 : 256;
       this.loadSpritePair(key, SPRITE_URLS[key], targetSize);
     });
+    this.preloadCutsceneTopImage();
+    this.preloadCutsceneAct1Images();
+  }
+
+  private preloadCutsceneTopImage(): void {
+    const img = new Image();
+    img.decoding = 'async';
+    const onOk = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        this.cutsceneTopImage = img;
+      } else {
+        this.cutsceneTopImage = null;
+      }
+    };
+    const onFail = () => {
+      this.cutsceneTopImage = null;
+    };
+    img.onerror = onFail;
+    img.src = CUTSCENE_SHIP_TOP_URL;
+    if (typeof img.decode === 'function') {
+      img.decode().then(onOk).catch(() => {
+        if (img.complete && img.naturalWidth > 0) {
+          onOk();
+        } else {
+          onFail();
+        }
+      });
+    } else {
+      img.onload = onOk;
+    }
+  }
+
+  private preloadCutsceneAct1Images(): void {
+    const keys = Object.keys(CUTSCENE_ACT1_URLS) as Act1ShipViewKey[];
+    let loadedCount = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const img = new Image();
+      img.decoding = 'async';
+      const onOk = () => {
+        if (this.cutsceneAct1Failed || this.cutsceneAct1Views[key]) return;
+        const nw = img.naturalWidth;
+        const nh = img.naturalHeight;
+        if (nw > 0 && nh > 0) {
+          if (key === 'rear34') {
+            // Create offscreen horizontally mirrored canvas once (nose left to match negative yaw sweep)
+            const rear34Flipped = document.createElement('canvas');
+            rear34Flipped.width = nw;
+            rear34Flipped.height = nh;
+            const octx = rear34Flipped.getContext('2d');
+            if (octx) {
+              octx.translate(nw, 0);
+              octx.scale(-1, 1);
+              octx.drawImage(img, 0, 0);
+            }
+            this.cutsceneAct1Views[key] = { source: rear34Flipped, w: nw, h: nh };
+          } else {
+            this.cutsceneAct1Views[key] = { source: img, w: nw, h: nh };
+          }
+          loadedCount++;
+          if (loadedCount === keys.length) {
+            this.cutsceneAct1Ready = true;
+          }
+        } else {
+          onFail();
+        }
+      };
+      const onFail = () => {
+        this.cutsceneAct1Failed = true;
+        this.cutsceneAct1Ready = false;
+      };
+      img.onerror = onFail;
+      img.src = CUTSCENE_ACT1_URLS[key];
+      if (typeof img.decode === 'function') {
+        img.decode().then(onOk).catch(() => {
+          if (img.complete && img.naturalWidth > 0) {
+            onOk();
+          } else {
+            onFail();
+          }
+        });
+      } else {
+        img.onload = onOk;
+      }
+    }
   }
 
   private loadSpritePair(key: keyof typeof SPRITE_URLS, src: string, maxDim: number): void {
@@ -763,6 +1023,7 @@ export class SolarisEngine {
       if (
         this.graphics.quality !== 'auto' ||
         this.state === 'PAUSED' ||
+        this.state === 'UPGRADE' ||
         isHidden ||
         now < this.autoWarmupUntil
       ) {
@@ -803,8 +1064,30 @@ export class SolarisEngine {
     this.unbindEvents();
   }
 
+  private getUpgradeLevel(id: UpgradeId): number {
+    return this.upgrades[id] ?? 0;
+  }
+
+  private resetRunUpgrades(): void {
+    this.player.maxHp = 4;
+    this.player.dashMaxCooldown = 1.3;
+    this.player.overdriveDuration = 5.5;
+    this.upgrades = {};
+    this.upgradesVersion += 1;
+    this.upgradeTier = null;
+    this.upgradeChoices = [];
+    this.emergencyRepairCooldownWaves = 0;
+    this.bossDeathTimer = 0;
+    this.bossDeathSubIndex = 0;
+    this.dashTrailSpawnAccum = 0;
+    for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
+      this.dashTrailPool[i].active = false;
+    }
+  }
+
   public startNewGame(): void {
     this.audio.unlock();
+    this.resetRunUpgrades();
     this.score = 0;
     this.newRecord = false;
     this.combo = 1;
@@ -1136,6 +1419,7 @@ export class SolarisEngine {
     }
 
     this.sceneryBodies = bodies;
+    this.sceneryBodyCaches = new Array(bodies.length).fill(null);
   }
 
   public skipCutscene(): void {
@@ -1160,10 +1444,10 @@ export class SolarisEngine {
     };
     this.cutsceneBolts[0].active = false;
     this.cutsceneBolts[1].active = false;
-    this.cutsceneTrail = [];
+    this.clearCutsceneTrail();
     this.cutsceneTrailTimer = 0;
     const initialAct1 = this.getAct1ShipMotion(0, w, h);
-    this.cutsceneTrail.push({ x: initialAct1.shipDrawX, y: initialAct1.shipDrawY });
+    this.pushCutsceneTrail(initialAct1.shipDrawX, initialAct1.shipDrawY);
 
     const specs: Array<{
       id: number;
@@ -1220,7 +1504,7 @@ export class SolarisEngine {
     this.cutsceneBolts[0].active = false;
     this.cutsceneBolts[1].active = false;
     this.cutsceneSquadron = [];
-    this.cutsceneTrail = [];
+    this.clearCutsceneTrail();
     this.cutsceneTrailTimer = 0;
 
     this.player.x = this.width / 2;
@@ -1268,12 +1552,137 @@ export class SolarisEngine {
     this.playerDying = false;
     this.playerDetonated = false;
     this.hullHealProgress = 0;
+    this.resetRunUpgrades();
     this.cutsceneSquadron = [];
-    this.cutsceneTrail = [];
+    this.clearCutsceneTrail();
     this.cutsceneTrailTimer = 0;
     this.clearAllInputs();
     this.releaseAllEntities();
     this.waveBanner = null;
+    this.emitHud();
+  }
+
+  public selectUpgradeByIndex(index: number): void {
+    if (this.state !== 'UPGRADE') return;
+    if (index < 0 || index >= this.upgradeChoices.length) return;
+    this.selectUpgrade(this.upgradeChoices[index]);
+  }
+
+  public selectUpgrade(id: UpgradeId): void {
+    if (this.state !== 'UPGRADE') return;
+    if (!this.upgradeChoices.includes(id)) return;
+
+    const p = this.player;
+    const nextLevel = (this.upgrades[id] ?? 0) + 1;
+    this.upgrades = { ...this.upgrades, [id]: nextLevel };
+    this.upgradesVersion += 1;
+
+    switch (id) {
+      case 'hull1':
+        p.maxHp += 1;
+        p.hp = Math.min(p.maxHp, p.hp + 1);
+        this.audio.playHullPressurize(p.hp >= p.maxHp);
+        break;
+      case 'hull2':
+        p.maxHp += 2;
+        p.hp = p.maxHp;
+        this.hullHealProgress = 0;
+        this.audio.playHullPressurize(true);
+        break;
+      case 'dashCooldown':
+        p.dashMaxCooldown = 1.3 * Math.pow(0.85, nextLevel);
+        p.dashCooldown = Math.min(p.dashCooldown, p.dashMaxCooldown);
+        this.audio.playUiClick('primary');
+        break;
+      case 'overdrivePlus':
+        p.overdriveDuration = 5.5 * (1 + 0.5 * nextLevel);
+        this.audio.playUiClick('primary');
+        break;
+      default:
+        this.audio.playUiClick('primary');
+        break;
+    }
+
+    this.upgradeChoices = [];
+    this.upgradeTier = null;
+    this.state = 'PLAYING';
+    const now = performance.now();
+    this.lastTime = now;
+    this.resetAutoQualityWindow(now, 2000);
+    this.clearAllInputs();
+    this.spawnShockwave(p.x, p.y, 150, PALETTE.brass, 2.2, 0.4, true);
+    this.prepareWave(this.wave + 1);
+    this.emitHud();
+  }
+
+  public debugJumpToWave(waveNum: number): void {
+    if (!import.meta.env.DEV) return;
+    if (this.state !== 'PLAYING' && this.state !== 'PAUSED' && this.state !== 'UPGRADE') return;
+    this.playerDying = false;
+    this.playerDetonated = false;
+    this.bossDeathTimer = 0;
+    this.bossDeathSubIndex = 0;
+    this.upgradeChoices = [];
+    this.upgradeTier = null;
+    this.waveCooldown = 0;
+    this.state = 'PLAYING';
+    this.releaseAllEntities();
+    this.waveSpawnQueue.length = 0;
+    this.wave = Math.max(1, Math.floor(waveNum));
+    this.arenaZoom = this.getTargetArenaZoom();
+    this.player.invulnTimer = Math.max(this.player.invulnTimer, 1.0);
+    this.prepareWave(this.wave);
+    this.emitHud();
+  }
+
+  private enterUpgradeSelection(tier: UpgradeTier): void {
+    const candidates = this.upgradeCandidateScratch;
+    candidates.length = 0;
+
+    for (let i = 0; i < UPGRADE_CATALOG.length; i++) {
+      const def = UPGRADE_CATALOG[i];
+      if (def.tier !== tier) continue;
+      if (this.getUpgradeLevel(def.id) >= def.maxLevel) continue;
+      if (tier === 'superior' && def.id === 'hull2') continue;
+      candidates.push(def.id);
+    }
+
+    // Fisher-Yates shuffle in-place on scratch array
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = candidates[i];
+      candidates[i] = candidates[j];
+      candidates[j] = tmp;
+    }
+
+    const choices: UpgradeId[] = [];
+    const hull2Available = tier === 'superior' && this.getUpgradeLevel('hull2') < 5;
+    if (hull2Available) {
+      choices.push('hull2');
+    }
+    for (let i = 0; i < candidates.length && choices.length < 3; i++) {
+      choices.push(candidates[i]);
+    }
+    // Shuffle the 3 offered cards so guaranteed repair card isn't always in slot 1
+    for (let i = choices.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = choices[i];
+      choices[i] = choices[j];
+      choices[j] = tmp;
+    }
+
+    if (choices.length === 0) {
+      this.upgradeTier = null;
+      this.upgradeChoices = [];
+      this.prepareWave(this.wave + 1);
+      return;
+    }
+
+    this.upgradeTier = tier;
+    this.upgradeChoices = choices;
+    this.state = 'UPGRADE';
+    this.clearAllInputs();
+    this.resetAutoQualityWindow(performance.now(), 2000);
     this.emitHud();
   }
 
@@ -1341,7 +1750,8 @@ export class SolarisEngine {
     damage: number,
     fromPlayer: boolean,
     life: number,
-    color: string
+    color: string,
+    pierceLeft = 0
   ): void {
     const b = this.freeBullets.pop();
     if (!b) return;
@@ -1354,6 +1764,9 @@ export class SolarisEngine {
     b.fromPlayer = fromPlayer;
     b.life = life;
     b.color = color;
+    b.pierceLeft = pierceLeft;
+    b.lastHitEnemyId = 0;
+    b.prevHitEnemyId = 0;
     this.bullets.push(b);
   }
 
@@ -1424,10 +1837,18 @@ export class SolarisEngine {
   }
 
   private formatWaveBanner(waveNum: number): string {
-    if (waveNum === 10) {
-      return this.lang === 'en' ? 'Wave 10 · Expanded Zone' : 'Onda 10 · Zona Expandida';
+    if (waveNum % 5 === 0) {
+      const isMini = Math.floor(waveNum / 5) % 2 === 1;
+      const alert = translate(this.lang, isMini ? 'wave.miniBossAlert' : 'wave.bossAlert');
+      if (waveNum === 10) {
+        return `${translate(this.lang, 'wave.expandedZone', { wave: 10 })} · ${alert}`;
+      }
+      return `${translate(this.lang, 'hud.wave', { wave: waveNum })} · ${alert}`;
     }
-    return this.lang === 'en' ? `Wave ${waveNum}` : `Onda ${waveNum}`;
+    if (waveNum === 10) {
+      return translate(this.lang, 'wave.expandedZone', { wave: 10 });
+    }
+    return translate(this.lang, 'hud.wave', { wave: waveNum });
   }
 
   private matchesSlot(code: string, slot: KeyBindingSlot): boolean {
@@ -1715,6 +2136,595 @@ export class SolarisEngine {
     return canvas;
   }
 
+  private ensureCutsceneBeamSprites(): HTMLCanvasElement[] {
+    if (this.cutsceneBeamSprites) return this.cutsceneBeamSprites;
+    const rgbs = [
+      '216, 110, 245',
+      '240, 82, 118',
+      '246, 198, 96',
+      '104, 214, 220',
+      '244, 232, 255',
+    ];
+    const sprites: HTMLCanvasElement[] = [];
+    for (let i = 0; i < rgbs.length; i++) {
+      const rgb = rgbs[i];
+      const cw = 256;
+      const ch = 64;
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      const bctx = canvas.getContext('2d');
+      if (bctx) {
+        const grad = bctx.createLinearGradient(0, 0, cw, 0);
+        grad.addColorStop(0, 'rgba(255, 252, 245, 0.32)');
+        grad.addColorStop(0.45, `rgba(${rgb}, 0.24)`);
+        grad.addColorStop(1, `rgba(${rgb}, 0)`);
+        bctx.fillStyle = grad;
+        bctx.beginPath();
+        bctx.moveTo(0, ch * 0.5);
+        bctx.lineTo(cw, 0);
+        bctx.lineTo(cw, ch);
+        bctx.closePath();
+        bctx.fill();
+      }
+      sprites.push(canvas);
+    }
+    this.cutsceneBeamSprites = sprites;
+    return sprites;
+  }
+
+  private ensureCutsceneRingSprites(): HTMLCanvasElement[] {
+    if (this.cutsceneRingSprites) return this.cutsceneRingSprites;
+    const rgbs = ['210, 96, 245', '245, 185, 92', '235, 78, 112'];
+    const sprites: HTMLCanvasElement[] = [];
+    for (let i = 0; i < rgbs.length; i++) {
+      const rgb = rgbs[i];
+      const size = 256;
+      const half = size * 0.5;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const rctx = canvas.getContext('2d');
+      if (rctx) {
+        const grad = rctx.createRadialGradient(half, half, half * 0.72, half, half, half);
+        grad.addColorStop(0, `rgba(${rgb}, 0)`);
+        grad.addColorStop(0.55, `rgba(${rgb}, 0.24)`);
+        grad.addColorStop(1, `rgba(${rgb}, 0)`);
+        rctx.fillStyle = grad;
+        rctx.fillRect(0, 0, size, size);
+      }
+      sprites.push(canvas);
+    }
+    this.cutsceneRingSprites = sprites;
+    return sprites;
+  }
+
+  private ensureCutsceneBoltSprite(): HTMLCanvasElement {
+    if (this.cutsceneBoltSprite) return this.cutsceneBoltSprite;
+    const cw = 64;
+    const ch = 16;
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const bctx = canvas.getContext('2d');
+    if (bctx) {
+      const grad = bctx.createLinearGradient(0, 0, cw, 0);
+      grad.addColorStop(0, 'rgba(232, 184, 75, 0)');
+      grad.addColorStop(0.6, '#E8B84B');
+      grad.addColorStop(1, '#FFFDF7');
+      bctx.fillStyle = grad;
+      bctx.beginPath();
+      bctx.ellipse(cw * 0.5, ch * 0.5, cw * 0.48, ch * 0.38, 0, 0, Math.PI * 2);
+      bctx.fill();
+    }
+    this.cutsceneBoltSprite = canvas;
+    return canvas;
+  }
+
+  private ensureCutsceneVignetteCache(w: number, h: number): HTMLCanvasElement {
+    const iw = Math.max(2, Math.round(w * 0.5));
+    const ih = Math.max(2, Math.round(h * 0.5));
+    if (this.cutsceneVigCache && this.cutsceneVigCache.w === iw && this.cutsceneVigCache.h === ih) {
+      return this.cutsceneVigCache.canvas;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = iw;
+    canvas.height = ih;
+    const vctx = canvas.getContext('2d');
+    if (vctx) {
+      const minD = Math.min(iw, ih);
+      const grad = vctx.createRadialGradient(
+        iw * 0.5,
+        ih * 0.5,
+        minD * 0.28,
+        iw * 0.5,
+        ih * 0.5,
+        Math.hypot(iw, ih) * 0.58
+      );
+      grad.addColorStop(0, 'rgba(11, 19, 32, 0)');
+      grad.addColorStop(1, 'rgba(6, 10, 20, 0.45)');
+      vctx.fillStyle = grad;
+      vctx.fillRect(0, 0, iw, ih);
+    }
+    this.cutsceneVigCache = { canvas, w: iw, h: ih };
+    return canvas;
+  }
+
+  private ensureSceneryBodyCache(
+    index: number,
+    body: (typeof this.sceneryBodies)[number],
+    br: number
+  ) {
+    const resScale = Math.min(2, Math.max(1, this.dpr));
+    const quality = this.effectiveQuality;
+    const existing = this.sceneryBodyCaches[index];
+    if (
+      existing &&
+      Math.abs(existing.br - br) < 0.25 &&
+      existing.quality === quality &&
+      existing.dpr === resScale
+    ) {
+      return existing;
+    }
+
+    if (body.kind === 'star_body') {
+      const coronaR = br * 2.35;
+      const halfSize = Math.ceil(coronaR) + 2;
+      const size = halfSize * 2;
+      const canvas =
+        existing && existing.kind === 'simple' ? existing.canvas : document.createElement('canvas');
+      canvas.width = Math.ceil(size * resScale);
+      canvas.height = Math.ceil(size * resScale);
+      const sctx = canvas.getContext('2d');
+      if (sctx) {
+        sctx.clearRect(0, 0, canvas.width, canvas.height);
+        sctx.save();
+        sctx.scale(resScale, resScale);
+        sctx.translate(halfSize, halfSize);
+
+        const halo = sctx.createRadialGradient(0, 0, br * 0.12, 0, 0, coronaR);
+        halo.addColorStop(0, body.coreHex);
+        halo.addColorStop(0.24, `rgba(${body.coronaRgb}, 0.72)`);
+        halo.addColorStop(0.55, `rgba(${body.coronaRgb}, 0.22)`);
+        halo.addColorStop(1, `rgba(${body.coronaRgb}, 0)`);
+        sctx.fillStyle = halo;
+        sctx.beginPath();
+        sctx.arc(0, 0, coronaR, 0, Math.PI * 2);
+        sctx.fill();
+
+        sctx.rotate(body.rayAngle);
+        sctx.fillStyle = `rgba(${body.coronaRgb}, 0.48)`;
+        for (let r = 0; r < 2; r++) {
+          sctx.rotate(Math.PI * 0.5);
+          sctx.beginPath();
+          sctx.ellipse(0, 0, coronaR * 0.92, Math.max(1.2, br * 0.09), 0, 0, Math.PI * 2);
+          sctx.fill();
+        }
+
+        sctx.fillStyle = body.coreHex;
+        sctx.beginPath();
+        sctx.arc(0, 0, br * 0.42, 0, Math.PI * 2);
+        sctx.fill();
+        sctx.restore();
+      }
+      const entry = { kind: 'simple' as const, br, quality, dpr: resScale, canvas, halfSize };
+      this.sceneryBodyCaches[index] = entry;
+      return entry;
+    }
+
+    if (body.kind === 'moon') {
+      const halfSize = Math.ceil(br) + 2;
+      const size = halfSize * 2;
+      const lx = Math.cos(body.lightAngle);
+      const ly = Math.sin(body.lightAngle);
+      const canvas =
+        existing && existing.kind === 'simple' ? existing.canvas : document.createElement('canvas');
+      canvas.width = Math.ceil(size * resScale);
+      canvas.height = Math.ceil(size * resScale);
+      const mctx = canvas.getContext('2d');
+      if (mctx) {
+        mctx.clearRect(0, 0, canvas.width, canvas.height);
+        mctx.save();
+        mctx.scale(resScale, resScale);
+        mctx.translate(halfSize, halfSize);
+        mctx.beginPath();
+        mctx.arc(0, 0, br, 0, Math.PI * 2);
+        mctx.clip();
+
+        const moonGrad = mctx.createRadialGradient(
+          lx * br * 0.42,
+          ly * br * 0.42,
+          br * 0.06,
+          -lx * br * 0.25,
+          -ly * br * 0.25,
+          br * 1.32
+        );
+        moonGrad.addColorStop(0, body.litHex);
+        moonGrad.addColorStop(0.5, body.midHex);
+        moonGrad.addColorStop(0.88, body.darkHex);
+        moonGrad.addColorStop(1, '#060A13');
+        mctx.fillStyle = moonGrad;
+        mctx.fillRect(-br - 1, -br - 1, br * 2 + 2, br * 2 + 2);
+
+        for (let c = 0; c < body.craters.length; c++) {
+          const cr = body.craters[c];
+          const cx0 = cr.dx * br;
+          const cy0 = cr.dy * br;
+          const cRad = cr.r * br;
+          mctx.fillStyle = 'rgba(7, 11, 20, 0.26)';
+          mctx.beginPath();
+          mctx.arc(cx0, cy0, cRad, 0, Math.PI * 2);
+          mctx.fill();
+          mctx.strokeStyle = `rgba(${body.rimRgb}, 0.22)`;
+          mctx.lineWidth = 0.8;
+          mctx.beginPath();
+          mctx.arc(cx0, cy0, cRad, body.lightAngle - 1.1, body.lightAngle + 1.1);
+          mctx.stroke();
+        }
+
+        const mNight = mctx.createRadialGradient(
+          lx * br * 0.55,
+          ly * br * 0.55,
+          br * 0.3,
+          0,
+          0,
+          br * 1.04
+        );
+        mNight.addColorStop(0, 'rgba(7, 11, 20, 0)');
+        mNight.addColorStop(0.76, 'rgba(7, 11, 20, 0.42)');
+        mNight.addColorStop(1, 'rgba(7, 11, 20, 0.84)');
+        mctx.fillStyle = mNight;
+        mctx.fillRect(-br - 1, -br - 1, br * 2 + 2, br * 2 + 2);
+        mctx.restore();
+      }
+      const entry = { kind: 'simple' as const, br, quality, dpr: resScale, canvas, halfSize };
+      this.sceneryBodyCaches[index] = entry;
+      return entry;
+    }
+
+    if (body.kind === 'planet') {
+      const plR = br;
+      const halfSize = Math.ceil(body.hasRings ? plR * 2.15 : plR * 1.52) + 2;
+      const size = halfSize * 2;
+      const lx = Math.cos(body.lightAngle);
+      const ly = Math.sin(body.lightAngle);
+      const canvas =
+        existing && existing.kind === 'simple' ? existing.canvas : document.createElement('canvas');
+      canvas.width = Math.ceil(size * resScale);
+      canvas.height = Math.ceil(size * resScale);
+      const pctx = canvas.getContext('2d');
+      if (pctx) {
+        pctx.clearRect(0, 0, canvas.width, canvas.height);
+        pctx.save();
+        pctx.scale(resScale, resScale);
+        pctx.translate(halfSize, halfSize);
+
+        const atmoHalo = pctx.createRadialGradient(
+          lx * plR * 0.28,
+          ly * plR * 0.28,
+          plR * 0.85,
+          0,
+          0,
+          plR * 1.48
+        );
+        atmoHalo.addColorStop(0, `rgba(${body.rimRgb}, 0.22)`);
+        atmoHalo.addColorStop(0.55, `rgba(${body.rimRgb}, 0.07)`);
+        atmoHalo.addColorStop(1, `rgba(${body.rimRgb}, 0)`);
+        pctx.fillStyle = atmoHalo;
+        pctx.beginPath();
+        pctx.arc(0, 0, plR * 1.48, 0, Math.PI * 2);
+        pctx.fill();
+
+        if (body.hasRings) {
+          pctx.save();
+          pctx.rotate(body.ringTilt);
+          pctx.strokeStyle = `rgba(${body.rimRgb}, 0.28)`;
+          pctx.lineWidth = Math.max(2.2, plR * 0.14);
+          pctx.beginPath();
+          pctx.ellipse(0, 0, plR * 2.05, plR * 0.46, 0, Math.PI, Math.PI * 2);
+          pctx.stroke();
+          pctx.strokeStyle = `rgba(${body.bandRgb}, 0.14)`;
+          pctx.lineWidth = Math.max(1.2, plR * 0.06);
+          pctx.beginPath();
+          pctx.ellipse(0, 0, plR * 1.72, plR * 0.38, 0, Math.PI, Math.PI * 2);
+          pctx.stroke();
+          pctx.restore();
+        }
+
+        pctx.save();
+        pctx.beginPath();
+        pctx.arc(0, 0, plR, 0, Math.PI * 2);
+        pctx.clip();
+
+        const sphereGrad = pctx.createRadialGradient(
+          lx * plR * 0.45,
+          ly * plR * 0.45,
+          plR * 0.08,
+          -lx * plR * 0.25,
+          -ly * plR * 0.25,
+          plR * 1.38
+        );
+        sphereGrad.addColorStop(0, body.litHex);
+        sphereGrad.addColorStop(0.46, body.midHex);
+        sphereGrad.addColorStop(0.86, body.darkHex);
+        sphereGrad.addColorStop(1, '#070B14');
+        pctx.fillStyle = sphereGrad;
+        pctx.fillRect(-plR - 2, -plR - 2, plR * 2 + 4, plR * 2 + 4);
+
+        pctx.save();
+        pctx.rotate(body.ringTilt * 0.65);
+        pctx.fillStyle = `rgba(${body.bandRgb}, 0.11)`;
+        pctx.fillRect(-plR * 1.1, -plR * 0.38, plR * 2.2, plR * 0.14);
+        pctx.fillStyle = `rgba(${body.bandRgb}, 0.07)`;
+        pctx.fillRect(-plR * 1.1, plR * 0.1, plR * 2.2, plR * 0.18);
+        pctx.restore();
+
+        const nightGrad = pctx.createRadialGradient(
+          lx * plR * 0.55,
+          ly * plR * 0.55,
+          plR * 0.35,
+          0,
+          0,
+          plR * 1.05
+        );
+        nightGrad.addColorStop(0, 'rgba(7, 11, 20, 0)');
+        nightGrad.addColorStop(0.75, 'rgba(7, 11, 20, 0.38)');
+        nightGrad.addColorStop(1, 'rgba(7, 11, 20, 0.82)');
+        pctx.fillStyle = nightGrad;
+        pctx.fillRect(-plR - 2, -plR - 2, plR * 2 + 4, plR * 2 + 4);
+
+        pctx.strokeStyle = `rgba(${body.rimRgb}, 0.45)`;
+        pctx.lineWidth = Math.max(1.2, plR * 0.04);
+        pctx.beginPath();
+        pctx.arc(0, 0, plR - 0.5, body.lightAngle - 1.15, body.lightAngle + 1.15);
+        pctx.stroke();
+        pctx.restore();
+
+        if (body.hasRings) {
+          pctx.save();
+          pctx.rotate(body.ringTilt);
+          pctx.strokeStyle = `rgba(${body.rimRgb}, 0.36)`;
+          pctx.lineWidth = Math.max(2.2, plR * 0.14);
+          pctx.beginPath();
+          pctx.ellipse(0, 0, plR * 2.05, plR * 0.46, 0, 0, Math.PI);
+          pctx.stroke();
+          pctx.strokeStyle = `rgba(${body.bandRgb}, 0.18)`;
+          pctx.lineWidth = Math.max(1.2, plR * 0.06);
+          pctx.beginPath();
+          pctx.ellipse(0, 0, plR * 1.72, plR * 0.38, 0, 0, Math.PI);
+          pctx.stroke();
+          pctx.restore();
+        }
+        pctx.restore();
+      }
+      const entry = { kind: 'simple' as const, br, quality, dpr: resScale, canvas, halfSize };
+      this.sceneryBodyCaches[index] = entry;
+      return entry;
+    }
+
+    // Black hole static caches (back halo+lensing+back disk, front event horizon+photon ring+front disk, streak)
+    const horizonR = br * 0.84;
+    const diskRx = br * 2.75;
+    const diskRy = br * 0.46;
+    const lensR = br * 2.95;
+    const halfSize = Math.ceil(Math.max(lensR, diskRx * 1.15)) + 2;
+    const size = halfSize * 2;
+
+    const backCanvas =
+      existing && existing.kind === 'black_hole'
+        ? existing.backCanvas
+        : document.createElement('canvas');
+    backCanvas.width = Math.ceil(size * resScale);
+    backCanvas.height = Math.ceil(size * resScale);
+    const bctx = backCanvas.getContext('2d');
+    if (bctx) {
+      bctx.clearRect(0, 0, backCanvas.width, backCanvas.height);
+      bctx.save();
+      bctx.scale(resScale, resScale);
+      bctx.translate(halfSize, halfSize);
+
+      if (quality !== 'low') {
+        const lensGrad = bctx.createRadialGradient(0, 0, horizonR * 0.85, 0, 0, lensR);
+        lensGrad.addColorStop(0, `rgba(${body.secondaryRgb}, 0.36)`);
+        lensGrad.addColorStop(0.32, `rgba(${body.accretionRgb}, 0.24)`);
+        lensGrad.addColorStop(0.66, `rgba(${body.secondaryRgb}, 0.07)`);
+        lensGrad.addColorStop(1, 'rgba(11, 19, 32, 0)');
+        bctx.fillStyle = lensGrad;
+        bctx.beginPath();
+        bctx.arc(0, 0, lensR, 0, Math.PI * 2);
+        bctx.fill();
+      }
+
+      bctx.rotate(body.diskTilt);
+      bctx.globalCompositeOperation = 'screen';
+
+      if (quality !== 'low') {
+        const lensingCount = quality === 'medium' ? 3 : 6;
+        for (let lIdx = 0; lIdx < lensingCount; lIdx++) {
+          const frac = lensingCount > 1 ? lIdx / (lensingCount - 1) : 0;
+          const archR = horizonR * (1.03 + frac * 0.48);
+          const stretchX = archR * (1.04 + frac * 0.16);
+          const alpha = (0.48 - frac * 0.34).toFixed(3);
+          bctx.strokeStyle =
+            lIdx < (quality === 'medium' ? 1 : 2)
+              ? `rgba(${body.hotRgb}, ${alpha})`
+              : `rgba(${body.accretionRgb}, ${alpha})`;
+          bctx.lineWidth = Math.max(0.85, br * (0.048 - frac * 0.025));
+
+          bctx.beginPath();
+          bctx.ellipse(0, -horizonR * 0.05, stretchX, archR * 1.06, 0, Math.PI * 1.02, Math.PI * 1.98);
+          bctx.stroke();
+
+          bctx.beginPath();
+          bctx.ellipse(0, horizonR * 0.05, stretchX * 0.96, archR * 0.94, 0, Math.PI * 0.04, Math.PI * 0.96);
+          bctx.stroke();
+        }
+      }
+
+      const backGlow = bctx.createRadialGradient(0, 0, horizonR * 0.95, 0, 0, diskRx);
+      backGlow.addColorStop(0, `rgba(${body.hotRgb}, 0.62)`);
+      backGlow.addColorStop(0.32, `rgba(${body.accretionRgb}, 0.45)`);
+      backGlow.addColorStop(0.7, `rgba(${body.secondaryRgb}, 0.18)`);
+      backGlow.addColorStop(1, `rgba(${body.secondaryRgb}, 0)`);
+      bctx.strokeStyle = backGlow;
+      bctx.lineWidth = Math.max(4, br * 0.32);
+      bctx.beginPath();
+      bctx.ellipse(0, 0, diskRx * 0.88, diskRy, 0, Math.PI, Math.PI * 2);
+      bctx.stroke();
+
+      bctx.restore();
+    }
+
+    const frontCanvas =
+      existing && existing.kind === 'black_hole'
+        ? existing.frontCanvas
+        : document.createElement('canvas');
+    frontCanvas.width = Math.ceil(size * resScale);
+    frontCanvas.height = Math.ceil(size * resScale);
+    const fctx = frontCanvas.getContext('2d');
+    if (fctx) {
+      fctx.clearRect(0, 0, frontCanvas.width, frontCanvas.height);
+      fctx.save();
+      fctx.scale(resScale, resScale);
+      fctx.translate(halfSize, halfSize);
+
+      // Event Horizon Sphere
+      fctx.save();
+      fctx.beginPath();
+      fctx.arc(0, 0, horizonR, 0, Math.PI * 2);
+      fctx.clip();
+
+      const voidGrad = fctx.createRadialGradient(
+        -body.flareSide * horizonR * 0.28,
+        horizonR * 0.2,
+        horizonR * 0.1,
+        0,
+        0,
+        horizonR * 1.05
+      );
+      voidGrad.addColorStop(0, '#0C1322');
+      voidGrad.addColorStop(0.55, '#03060E');
+      voidGrad.addColorStop(1, '#010205');
+      fctx.fillStyle = voidGrad;
+      fctx.fillRect(-horizonR - 2, -horizonR - 2, horizonR * 2 + 4, horizonR * 2 + 4);
+
+      fctx.strokeStyle = `rgba(${body.accretionRgb}, 0.09)`;
+      fctx.lineWidth = Math.max(1, br * 0.05);
+      fctx.beginPath();
+      fctx.arc(body.flareSide * horizonR * 0.16, -horizonR * 0.1, horizonR * 0.62, 0.4, 3.6);
+      fctx.stroke();
+      fctx.restore();
+
+      // Luminous photon ring
+      fctx.save();
+      fctx.globalCompositeOperation = 'screen';
+      const rimGrad = fctx.createLinearGradient(
+        -horizonR * body.flareSide,
+        horizonR * 0.5,
+        horizonR * body.flareSide,
+        -horizonR * 0.5
+      );
+      rimGrad.addColorStop(0, `rgba(${body.secondaryRgb}, 0.42)`);
+      rimGrad.addColorStop(0.52, `rgba(${body.accretionRgb}, 0.78)`);
+      rimGrad.addColorStop(1, `rgba(${body.hotRgb}, 0.96)`);
+      fctx.strokeStyle = rimGrad;
+      fctx.lineWidth = Math.max(1.5, br * 0.07);
+      fctx.beginPath();
+      fctx.arc(0, 0, horizonR + 0.6, 0, Math.PI * 2);
+      fctx.stroke();
+
+      fctx.strokeStyle = `rgba(${body.hotRgb}, 0.85)`;
+      fctx.lineWidth = Math.max(1, br * 0.04);
+      const crescentBase = body.flareSide > 0 ? -0.45 : Math.PI - 0.45;
+      fctx.beginPath();
+      fctx.arc(0, 0, horizonR + 1.2, crescentBase - 0.85, crescentBase + 0.85);
+      fctx.stroke();
+      fctx.restore();
+
+      // Front Accretion Disk static bands
+      fctx.save();
+      fctx.rotate(body.diskTilt);
+      fctx.globalCompositeOperation = 'screen';
+
+      const frontGrad = fctx.createRadialGradient(0, 0, horizonR * 0.8, 0, 0, diskRx);
+      frontGrad.addColorStop(0, `rgba(${body.hotRgb}, 0.86)`);
+      frontGrad.addColorStop(0.36, `rgba(${body.accretionRgb}, 0.68)`);
+      frontGrad.addColorStop(0.75, `rgba(${body.secondaryRgb}, 0.24)`);
+      frontGrad.addColorStop(1, `rgba(${body.secondaryRgb}, 0)`);
+      fctx.strokeStyle = frontGrad;
+      fctx.lineWidth = Math.max(3.6, br * 0.26);
+      fctx.beginPath();
+      fctx.ellipse(0, 0, diskRx * 0.9, diskRy, 0, 0.02, Math.PI - 0.02);
+      fctx.stroke();
+
+      fctx.strokeStyle = `rgba(${body.hotRgb}, 0.88)`;
+      fctx.lineWidth = Math.max(1.4, br * 0.085);
+      fctx.beginPath();
+      fctx.ellipse(0, 0, br * 1.85, diskRy * 0.62, 0, 0.08, Math.PI - 0.08);
+      fctx.stroke();
+
+      const wingGrad = fctx.createLinearGradient(-diskRx * 1.12, 0, diskRx * 1.12, 0);
+      wingGrad.addColorStop(0, 'rgba(0,0,0,0)');
+      wingGrad.addColorStop(0.24, `rgba(${body.accretionRgb}, 0.48)`);
+      wingGrad.addColorStop(0.5, `rgba(${body.hotRgb}, 0.72)`);
+      wingGrad.addColorStop(0.76, `rgba(${body.accretionRgb}, 0.48)`);
+      wingGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      fctx.fillStyle = wingGrad;
+      fctx.beginPath();
+      fctx.ellipse(0, diskRy * 0.16, diskRx * 1.12, Math.max(1.2, br * 0.06), 0, 0, Math.PI * 2);
+      fctx.fill();
+      fctx.restore();
+
+      fctx.restore();
+    }
+
+    let streakCanvas: HTMLCanvasElement | null = null;
+    const streakHalfW = Math.ceil(br * 2.55) + 2;
+    const streakHalfH = Math.ceil(Math.max(1.2, br * 0.045)) + 2;
+    if (quality !== 'low') {
+      streakCanvas =
+        existing && existing.kind === 'black_hole' && existing.streakCanvas
+          ? existing.streakCanvas
+          : document.createElement('canvas');
+      streakCanvas.width = Math.ceil(streakHalfW * 2 * resScale);
+      streakCanvas.height = Math.ceil(streakHalfH * 2 * resScale);
+      const stctx = streakCanvas.getContext('2d');
+      if (stctx) {
+        stctx.clearRect(0, 0, streakCanvas.width, streakCanvas.height);
+        stctx.save();
+        stctx.scale(resScale, resScale);
+        stctx.translate(streakHalfW, streakHalfH);
+        const streakLen = br * 2.55;
+        const streakGrad = stctx.createLinearGradient(-streakLen, 0, streakLen, 0);
+        streakGrad.addColorStop(0, `rgba(${body.accretionRgb}, 0)`);
+        streakGrad.addColorStop(0.35, `rgba(${body.accretionRgb}, 0.45)`);
+        streakGrad.addColorStop(0.5, `rgba(${body.hotRgb}, 0.92)`);
+        streakGrad.addColorStop(0.65, `rgba(${body.accretionRgb}, 0.45)`);
+        streakGrad.addColorStop(1, `rgba(${body.accretionRgb}, 0)`);
+        stctx.fillStyle = streakGrad;
+        stctx.beginPath();
+        stctx.ellipse(0, 0, streakLen, Math.max(1.1, br * 0.042), 0, 0, Math.PI * 2);
+        stctx.fill();
+        stctx.restore();
+      }
+    }
+
+    const entry = {
+      kind: 'black_hole' as const,
+      br,
+      quality,
+      dpr: resScale,
+      halfSize,
+      backCanvas,
+      frontCanvas,
+      streakCanvas,
+      streakHalfW,
+      streakHalfH,
+    };
+    this.sceneryBodyCaches[index] = entry;
+    return entry;
+  }
+
   private resize = (): void => {
     const parent = this.canvas.parentElement;
     const w = Math.max(1, Math.floor(parent ? parent.clientWidth : window.innerWidth));
@@ -1741,6 +2751,33 @@ export class SolarisEngine {
       code === 'ArrowRight'
     ) {
       e.preventDefault();
+    }
+
+    if (this.state === 'UPGRADE') {
+      if (code === 'Digit1' || code === 'Numpad1') {
+        this.selectUpgradeByIndex(0);
+      } else if (code === 'Digit2' || code === 'Numpad2') {
+        this.selectUpgradeByIndex(1);
+      } else if (code === 'Digit3' || code === 'Numpad3') {
+        this.selectUpgradeByIndex(2);
+      }
+      return;
+    }
+
+    if (
+      import.meta.env.DEV &&
+      this.state === 'PLAYING' &&
+      !this.playerDying &&
+      e.shiftKey
+    ) {
+      if (code === 'Digit5') {
+        this.debugJumpToWave(5);
+        return;
+      }
+      if (code === 'Digit0') {
+        this.debugJumpToWave(10);
+        return;
+      }
     }
 
     if (this.matchesSlot(code, this.keyboardControls.pause)) {
@@ -2044,47 +3081,81 @@ export class SolarisEngine {
 
   private prepareWave(waveNum: number): void {
     this.wave = waveNum;
+    if (this.emergencyRepairCooldownWaves > 0) {
+      this.emergencyRepairCooldownWaves -= 1;
+    }
+
     const queue: EnemyType[] = [];
+    const isBossWave = waveNum % 5 === 0;
 
-    // Controlled gradual ramp for Waves 1-9, clear escalation starting at Wave 10
-    const totalCount =
-      waveNum < 10 ? 2 + Math.round(waveNum * 1.5) : 19 + (waveNum - 9) * 3;
+    if (isBossWave) {
+      const bossTier = Math.floor(waveNum / 5);
+      const bossType: EnemyType = bossTier % 2 === 1 ? 'MINI_BOSS' : 'BOSS';
+      queue.push(bossType);
+      const escortCount = 4 + bossTier;
+      for (let i = 0; i < escortCount; i++) {
+        queue.push(Math.random() < 0.54 ? 'SCOUT' : 'STRIKER');
+      }
+    } else {
+      // Controlled gradual ramp for Waves 1-9, clear escalation starting at Wave 10
+      const totalCount =
+        waveNum < 10 ? 2 + Math.round(waveNum * 1.5) : 19 + (waveNum - 9) * 3;
 
-    for (let i = 0; i < totalCount; i++) {
-      const r = Math.random();
-      if (waveNum === 1) {
-        queue.push('SCOUT');
-      } else if (waveNum === 2) {
-        queue.push(r < 0.78 ? 'SCOUT' : 'STRIKER');
-      } else if (waveNum === 3) {
-        queue.push(r < 0.65 ? 'SCOUT' : 'STRIKER');
-      } else if (waveNum === 4) {
-        if (i === totalCount - 1) queue.push('BASTION');
-        else queue.push(r < 0.56 ? 'SCOUT' : 'STRIKER');
-      } else if (waveNum === 5) {
-        if (r < 0.48) queue.push('SCOUT');
-        else if (r < 0.82) queue.push('STRIKER');
-        else queue.push('BASTION');
-      } else if (waveNum < 10) {
-        if (r < 0.4) queue.push('SCOUT');
-        else if (r < 0.7) queue.push('STRIKER');
-        else if (r < 0.87) queue.push('BASTION');
-        else queue.push('SPLITTER');
-      } else {
-        // Wave 10+: noticeably higher Striker, Bastion & Splitter density
-        if (r < 0.2) queue.push('SCOUT');
-        else if (r < 0.52) queue.push('STRIKER');
-        else if (r < 0.78) queue.push('BASTION');
-        else queue.push('SPLITTER');
+      for (let i = 0; i < totalCount; i++) {
+        const r = Math.random();
+        if (waveNum === 1) {
+          queue.push('SCOUT');
+        } else if (waveNum === 2) {
+          queue.push(r < 0.78 ? 'SCOUT' : 'STRIKER');
+        } else if (waveNum === 3) {
+          queue.push(r < 0.65 ? 'SCOUT' : 'STRIKER');
+        } else if (waveNum === 4) {
+          if (i === totalCount - 1) queue.push('BASTION');
+          else queue.push(r < 0.56 ? 'SCOUT' : 'STRIKER');
+        } else if (waveNum < 10) {
+          if (r < 0.4) queue.push('SCOUT');
+          else if (r < 0.7) queue.push('STRIKER');
+          else if (r < 0.87) queue.push('BASTION');
+          else queue.push('SPLITTER');
+        } else {
+          // Wave 10+: noticeably higher Striker, Bastion & Splitter density
+          if (r < 0.2) queue.push('SCOUT');
+          else if (r < 0.52) queue.push('STRIKER');
+          else if (r < 0.78) queue.push('BASTION');
+          else queue.push('SPLITTER');
+        }
       }
     }
 
     this.waveSpawnQueue = queue;
-    this.spawnTimer = waveNum === 1 ? 0.85 : waveNum >= 10 ? 0.45 : 0.65;
+    this.spawnTimer = isBossWave ? 0.35 : waveNum === 1 ? 0.85 : waveNum >= 10 ? 0.45 : 0.65;
+
     if (waveNum === 10) {
       this.waveBanner = this.formatWaveBanner(10);
-      this.waveBannerTimer = 2.6;
-      this.spawnShockwave(this.width * 0.5, this.height * 0.5, Math.max(this.width, this.height) * 0.75, PALETTE.brass, 2.8, 0.75, true);
+      this.waveBannerTimer = 2.8;
+      this.spawnShockwave(
+        this.width * 0.5,
+        this.height * 0.5,
+        Math.max(this.width, this.height) * 0.75,
+        PALETTE.brass,
+        2.8,
+        0.75,
+        true
+      );
+      this.audio.playTelegraph();
+    } else if (isBossWave) {
+      this.waveBanner = this.formatWaveBanner(waveNum);
+      this.waveBannerTimer = 2.5;
+      this.spawnShockwave(
+        this.width * 0.5,
+        this.height * 0.5,
+        Math.max(this.width, this.height) * 0.6,
+        PALETTE.coralBright,
+        2.4,
+        0.6,
+        true
+      );
+      this.audio.playTelegraph();
     } else {
       this.waveBanner = this.formatWaveBanner(waveNum);
       this.waveBannerTimer = 1.9;
@@ -2163,6 +3234,18 @@ export class SolarisEngine {
         radius = 21;
         hp = 4 + Math.floor(hpScale * 0.75);
         break;
+      case 'MINI_BOSS': {
+        const tier = Math.max(1, Math.floor(this.wave / 5));
+        radius = MINI_BOSS_RADIUS;
+        hp = MINI_BOSS_BASE_HP + MINI_BOSS_HP_STEP * (tier - 1);
+        break;
+      }
+      case 'BOSS': {
+        const tier = Math.max(1, Math.floor(this.wave / 10));
+        radius = BOSS_RADIUS;
+        hp = BOSS_BASE_HP + BOSS_HP_STEP * (tier - 1);
+        break;
+      }
     }
 
     const enemy = this.freeEnemies.pop();
@@ -2179,10 +3262,23 @@ export class SolarisEngine {
     enemy.maxHp = hp;
     enemy.hitFlash = 0;
     enemy.aiState = 'APPROACH';
-    enemy.aiTimer = 1.0 + Math.random() * 1.1;
-    enemy.targetAngle = 0;
+    enemy.aiTimer = type === 'MINI_BOSS' || type === 'BOSS' ? 1.25 : 1.0 + Math.random() * 1.1;
+    enemy.targetAngle = enemy.angle;
     enemy.spin = Math.random() * Math.PI * 2;
+    enemy.phase = 1;
+    enemy.bossKind = type === 'MINI_BOSS' || type === 'BOSS' ? type : undefined;
+    enemy.patternIndex = 0;
+    enemy.dashHitCooldown = 0;
     this.enemies.push(enemy);
+    if (type === 'MINI_BOSS' || type === 'BOSS') {
+      this.emitHud();
+    }
+  }
+
+  private getParticleBudget(): number {
+    if (this.effectiveQuality === 'low') return 0.4;
+    if (this.effectiveQuality === 'medium') return 0.7;
+    return 1;
   }
 
   private spawnParticle(
@@ -2201,8 +3297,8 @@ export class SolarisEngine {
     essential = false
   ): void {
     if (!essential) {
-      if (this.effectiveQuality === 'low' && Math.random() > 0.3) return;
-      if (this.effectiveQuality === 'medium' && Math.random() > 0.6) return;
+      const budget = this.getParticleBudget();
+      if (budget < 1 && Math.random() >= budget) return;
     }
 
     // O(1) amortized ring-cursor scan; recycles oldest slot cleanly if saturated
@@ -2276,6 +3372,7 @@ export class SolarisEngine {
   ): void {
     const mult =
       scale === 'supernova' ? 2.15 : scale === 'large' ? 1.35 : scale === 'medium' ? 1.0 : 0.72;
+    const budget = this.getParticleBudget();
 
     // 1. Astrolabe compass shockwave rings
     this.spawnShockwave(
@@ -2305,7 +3402,7 @@ export class SolarisEngine {
     }
 
     // 2. Rotating hull & brass armor shards
-    const shardCount = Math.round(9 * mult);
+    const shardCount = Math.max(1, Math.round(9 * mult * budget));
     for (let i = 0; i < shardCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = (110 + Math.random() * 210) * mult;
@@ -2321,12 +3418,14 @@ export class SolarisEngine {
         'shard',
         0,
         Math.random() * Math.PI * 2,
-        (Math.random() - 0.5) * 13
+        (Math.random() - 0.5) * 13,
+        true
       );
     }
 
     // 3. Fractured golden astrolabe ring arcs spinning outward
-    const arcCount = scale === 'supernova' ? 10 : scale === 'large' ? 5 : 3;
+    const baseArcCount = scale === 'supernova' ? 10 : scale === 'large' ? 5 : 3;
+    const arcCount = Math.max(1, Math.round(baseArcCount * budget));
     for (let i = 0; i < arcCount; i++) {
       const a = (i / arcCount) * Math.PI * 2 + Math.random() * 0.4;
       const spd = (75 + Math.random() * 110) * mult;
@@ -2342,12 +3441,13 @@ export class SolarisEngine {
         'arc',
         12,
         a,
-        (Math.random() - 0.5) * 5
+        (Math.random() - 0.5) * 5,
+        true
       );
     }
 
     // 4. 4-point celestial star glints
-    const starCount = Math.round(6 * mult);
+    const starCount = Math.max(1, Math.round(6 * mult * budget));
     for (let i = 0; i < starCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = (90 + Math.random() * 190) * mult;
@@ -2363,12 +3463,14 @@ export class SolarisEngine {
         'star',
         0,
         Math.random() * Math.PI,
-        (Math.random() - 0.5) * 4
+        (Math.random() - 0.5) * 4,
+        true
       );
     }
 
     // 5. Billowing stylized smoke clouds
-    const smokeCount = scale === 'supernova' ? 16 : scale === 'large' ? 7 : 4;
+    const baseSmokeCount = scale === 'supernova' ? 16 : scale === 'large' ? 7 : 4;
+    const smokeCount = Math.max(1, Math.round(baseSmokeCount * budget));
     for (let i = 0; i < smokeCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = (35 + Math.random() * 95) * mult;
@@ -2382,12 +3484,16 @@ export class SolarisEngine {
         i % 2 === 0 ? PALETTE.smokeDark : PALETTE.smokeLight,
         0.91,
         'smoke',
-        22
+        22,
+        Math.random() * Math.PI * 2,
+        0,
+        true
       );
     }
 
     // 6. Hot ember sparks
-    this.spawnBurst(x, y, Math.round(12 * mult), primaryColor, 240 * mult, 2.8);
+    const emberCount = Math.max(1, Math.round(12 * mult * budget));
+    this.spawnBurst(x, y, emberCount, primaryColor, 240 * mult, 2.8, true);
   }
 
   private spawnShockwave(
@@ -2454,7 +3560,10 @@ export class SolarisEngine {
   private update(dt: number): void {
     this.ambientTime += dt;
 
-    const targetZoom = this.state === 'PLAYING' || this.state === 'PAUSED' ? this.getTargetArenaZoom() : 1;
+    const targetZoom =
+      this.state === 'PLAYING' || this.state === 'PAUSED' || this.state === 'UPGRADE'
+        ? this.getTargetArenaZoom()
+        : 1;
     this.arenaZoom += (targetZoom - this.arenaZoom) * Math.min(1, dt * 1.8);
 
     if (this.shakeIntensity > 0.05) {
@@ -2517,7 +3626,7 @@ export class SolarisEngine {
       return;
     }
 
-    if (this.state === 'PAUSED' || this.state === 'GAME_OVER') {
+    if (this.state === 'PAUSED' || this.state === 'UPGRADE' || this.state === 'GAME_OVER') {
       this.updateParticlesAndWaves(dt);
       return;
     }
@@ -2559,7 +3668,54 @@ export class SolarisEngine {
       }
     }
 
+    // Staggered boss death blasts over BOSS_DEATH_DELAY before entering Upgrade modal
+    if (this.bossDeathTimer > 0) {
+      this.bossDeathTimer -= dt;
+      const elapsed = BOSS_DEATH_DELAY - this.bossDeathTimer;
+      while (
+        this.bossDeathSubIndex < BOSS_EXPLOSION_TIMES.length &&
+        elapsed >= BOSS_EXPLOSION_TIMES[this.bossDeathSubIndex]
+      ) {
+        const idx = this.bossDeathSubIndex;
+        this.bossDeathSubIndex += 1;
+        const offsetAng = idx * 2.1;
+        const offsetDist = idx === 0 ? 0 : this.bossDeathKind === 'BOSS' ? 28 : 18;
+        const bx = this.bossDeathX + Math.cos(offsetAng) * offsetDist;
+        const by = this.bossDeathY + Math.sin(offsetAng) * offsetDist;
+        this.spawnAstrolabeExplosion(
+          bx,
+          by,
+          idx % 2 === 0 ? PALETTE.coralBright : PALETTE.brass,
+          PALETTE.ivory,
+          'large'
+        );
+        this.audio.playEnemyDestroy('large');
+        this.shakeIntensity = Math.max(this.shakeIntensity, this.bossDeathKind === 'BOSS' ? 16 : 11);
+      }
+
+      this.updatePlayer(dt);
+      this.updateDashTrails(dt);
+      this.updateSparks(dt);
+      this.updateParticlesAndWaves(dt);
+      this.updateFloatingTexts(dt);
+
+      if (this.bossDeathTimer <= 0) {
+        this.bossDeathTimer = 0;
+        this.waveCooldown = 0;
+        this.enterUpgradeSelection(this.bossDeathKind === 'MINI_BOSS' ? 'common' : 'superior');
+        return;
+      }
+
+      this.hudSyncTimer += dt;
+      if (this.hudSyncTimer >= 0.06) {
+        this.hudSyncTimer = 0;
+        this.emitHud();
+      }
+      return;
+    }
+
     this.updatePlayer(dt);
+    this.updateDashTrails(dt);
     this.updateWaveSpawner(dt);
     this.updateEnemies(dt);
     this.updateBullets(dt);
@@ -2643,10 +3799,9 @@ export class SolarisEngine {
       }
 
       // Staggered internal hull ruptures before main detonation
-      const ruptureTimes = [0.32, 0.66, 0.94];
       if (
-        this.playerSubBlastIndex < ruptureTimes.length &&
-        this.playerDeathTimer >= ruptureTimes[this.playerSubBlastIndex]
+        this.playerSubBlastIndex < DECOMPRESSION_RUPTURE_TIMES.length &&
+        this.playerDeathTimer >= DECOMPRESSION_RUPTURE_TIMES[this.playerSubBlastIndex]
       ) {
         const vent = DECOMPRESSION_VENTS[this.playerSubBlastIndex % DECOMPRESSION_VENTS.length];
         const cos = Math.cos(p.angle);
@@ -2767,6 +3922,15 @@ export class SolarisEngine {
       p.vx = p.dashDirX * dashSpeed;
       p.vy = p.dashDirY * dashSpeed;
 
+      const dashTrailLvl = this.getUpgradeLevel('dashTrail');
+      if (dashTrailLvl > 0) {
+        this.dashTrailSpawnAccum += dt;
+        while (this.dashTrailSpawnAccum >= 0.026) {
+          this.dashTrailSpawnAccum -= 0.026;
+          this.spawnDashTrailNode(p.x, p.y, dashTrailLvl);
+        }
+      }
+
       this.spawnParticle(
         p.x + (Math.random() - 0.5) * 10,
         p.y + (Math.random() - 0.5) * 10,
@@ -2779,7 +3943,9 @@ export class SolarisEngine {
         'spark'
       );
     } else {
-      const accel = 1950;
+      this.dashTrailSpawnAccum = 0;
+      const speedBoost = 1 + 0.06 * this.getUpgradeLevel('moveSpeed');
+      const accel = 1950 * speedBoost;
       p.vx += ix * accel * dt;
       p.vy += iy * accel * dt;
 
@@ -2787,7 +3953,7 @@ export class SolarisEngine {
       p.vx *= damping;
       p.vy *= damping;
 
-      const maxSpeed = p.overdriveTimer > 0 ? 410 : 350;
+      const maxSpeed = (p.overdriveTimer > 0 ? 410 : 350) * speedBoost;
       const spd = Math.hypot(p.vx, p.vy);
       if (spd > maxSpeed) {
         p.vx = (p.vx / spd) * maxSpeed;
@@ -2832,7 +3998,8 @@ export class SolarisEngine {
     const wantsFire = this.isSlotHeld(this.keyboardControls.shoot) || this.aimTouch !== null;
     if (wantsFire && p.fireTimer <= 0) {
       const isOverdrive = p.overdriveTimer > 0;
-      p.fireTimer = isOverdrive ? 0.115 : 0.155;
+      const fireRateLvl = this.getUpgradeLevel('fireRate');
+      p.fireTimer = (isOverdrive ? 0.115 : 0.155) * Math.pow(0.88, fireRateLvl);
       p.recoil = 1;
       p.scaleX = 0.88;
       p.scaleY = 1.12;
@@ -2840,22 +4007,52 @@ export class SolarisEngine {
       const muzzleX = p.x + Math.cos(p.angle) * 22;
       const muzzleY = p.y + Math.sin(p.angle) * 22;
       const bulletSpeed = isOverdrive ? 820 : 740;
+      const bulletDamage = 1 * (1 + 0.25 * this.getUpgradeLevel('damage'));
+      const pierceCount = this.getUpgradeLevel('piercing');
+      const multiLvl = this.getUpgradeLevel('multiShot');
 
       const bulletRadius = isOverdrive ? 4.5 : 4;
       const bulletColor = isOverdrive ? PALETTE.coralBright : PALETTE.brass;
       if (isOverdrive) {
-        for (let k = -1; k <= 1; k++) {
-          const a = p.angle + k * 0.14;
+        const odCount = multiLvl >= 2 ? 5 : multiLvl === 1 ? 4 : 3;
+        const odHalf = (odCount - 1) * 0.5;
+        const odStep = odCount === 5 ? 0.11 : odCount === 4 ? 0.12 : 0.14;
+        for (let k = 0; k < odCount; k++) {
+          const a = p.angle + (k - odHalf) * odStep;
           this.spawnBullet(
             muzzleX,
             muzzleY,
             Math.cos(a) * bulletSpeed,
             Math.sin(a) * bulletSpeed,
             bulletRadius,
-            1,
+            bulletDamage,
             true,
             1.3,
-            bulletColor
+            bulletColor,
+            pierceCount
+          );
+        }
+      } else if (multiLvl === 1) {
+        const perpX = -Math.sin(p.angle) * 7;
+        const perpY = Math.cos(p.angle) * 7;
+        const bvx = Math.cos(p.angle) * bulletSpeed;
+        const bvy = Math.sin(p.angle) * bulletSpeed;
+        this.spawnBullet(muzzleX + perpX, muzzleY + perpY, bvx, bvy, bulletRadius, bulletDamage, true, 1.3, bulletColor, pierceCount);
+        this.spawnBullet(muzzleX - perpX, muzzleY - perpY, bvx, bvy, bulletRadius, bulletDamage, true, 1.3, bulletColor, pierceCount);
+      } else if (multiLvl >= 2) {
+        for (let k = -1; k <= 1; k++) {
+          const a = p.angle + k * 0.095;
+          this.spawnBullet(
+            muzzleX,
+            muzzleY,
+            Math.cos(a) * bulletSpeed,
+            Math.sin(a) * bulletSpeed,
+            bulletRadius,
+            bulletDamage,
+            true,
+            1.3,
+            bulletColor,
+            pierceCount
           );
         }
       } else {
@@ -2865,10 +4062,11 @@ export class SolarisEngine {
           Math.cos(p.angle) * bulletSpeed,
           Math.sin(p.angle) * bulletSpeed,
           bulletRadius,
-          1,
+          bulletDamage,
           true,
           1.3,
-          bulletColor
+          bulletColor,
+          pierceCount
         );
       }
 
@@ -2887,7 +4085,116 @@ export class SolarisEngine {
     }
   }
 
+  private spawnDashTrailNode(x: number, y: number, level: number): void {
+    const slot = this.dashTrailPool[this.dashTrailCursor];
+    this.dashTrailCursor = (this.dashTrailCursor + 1) % DASH_TRAIL_POOL_SIZE;
+    slot.active = true;
+    slot.x = x;
+    slot.y = y;
+    slot.radius = 18 + level * 4;
+    slot.maxLife = 0.72 + level * 0.18;
+    slot.life = slot.maxLife;
+    slot.damage = 0.9 * level * (1 + 0.25 * this.getUpgradeLevel('damage'));
+  }
+
+  private updateDashTrails(dt: number): void {
+    let anyActive = false;
+    for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
+      const node = this.dashTrailPool[i];
+      if (!node.active) continue;
+      node.life -= dt;
+      if (node.life <= 0) {
+        node.active = false;
+      } else {
+        anyActive = true;
+      }
+    }
+    if (!anyActive) return;
+
+    for (let j = this.enemies.length - 1; j >= 0; j--) {
+      const e = this.enemies[j];
+      if (e.dashHitCooldown && e.dashHitCooldown > 0) continue;
+      for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
+        const node = this.dashTrailPool[i];
+        if (!node.active) continue;
+        const dist = Math.hypot(e.x - node.x, e.y - node.y);
+        if (dist < e.radius + node.radius * 0.85) {
+          e.hp -= node.damage;
+          e.hitFlash = 0.085;
+          e.dashHitCooldown = 0.22;
+          this.spawnBurst(e.x, e.y, 4, '#3EC1B0', 120, 2.2, false);
+          if (e.hp <= 0) {
+            this.destroyEnemy(j);
+          } else {
+            this.audio.playHit(e.type === 'BASTION' || e.type === 'MINI_BOSS' || e.type === 'BOSS');
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  private getBossAttackKind(phase: number, step: number): 0 | 1 | 2 | 3 {
+    // 0 = 7-shot fan, 1 = 12-shot ring, 2 = dash lunge, 3 = large Bastion orb
+    if (phase === 1) {
+      return step % 2 === 0 ? 0 : 3;
+    }
+    if (phase === 2) {
+      const m = step % 3;
+      return m === 0 ? 0 : m === 1 ? 1 : 3;
+    }
+    const m = step % 3;
+    return m === 0 ? 2 : m === 1 ? 1 : 0;
+  }
+
+  private firePoolSafeFan(
+    cx: number,
+    cy: number,
+    baseAngle: number,
+    desiredCount: number,
+    halfSpread: number,
+    speed: number,
+    radius: number,
+    life: number,
+    color: string,
+    offsetDist: number
+  ): void {
+    const avail = this.freeBullets.length;
+    if (avail <= 0) return;
+    const count = Math.min(desiredCount, avail);
+    if (count === 1) {
+      this.spawnBullet(
+        cx + Math.cos(baseAngle) * offsetDist,
+        cy + Math.sin(baseAngle) * offsetDist,
+        Math.cos(baseAngle) * speed,
+        Math.sin(baseAngle) * speed,
+        radius,
+        1,
+        false,
+        life,
+        color
+      );
+      return;
+    }
+    for (let k = 0; k < count; k++) {
+      const t = k / (count - 1);
+      const a = baseAngle + (t * 2 - 1) * halfSpread;
+      this.spawnBullet(
+        cx + Math.cos(a) * offsetDist,
+        cy + Math.sin(a) * offsetDist,
+        Math.cos(a) * speed,
+        Math.sin(a) * speed,
+        radius,
+        1,
+        false,
+        life,
+        color
+      );
+    }
+  }
+
   private updateWaveSpawner(dt: number): void {
+    if (this.bossDeathTimer > 0) return;
     if (this.waveSpawnQueue.length > 0) {
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0) {
@@ -2925,7 +4232,10 @@ export class SolarisEngine {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
-      e.spin += dt * (e.type === 'BASTION' ? 1.1 : 2.1);
+      if (e.dashHitCooldown && e.dashHitCooldown > 0) {
+        e.dashHitCooldown = Math.max(0, e.dashHitCooldown - dt);
+      }
+      e.spin += dt * (e.type === 'BASTION' || e.type === 'MINI_BOSS' || e.type === 'BOSS' ? 1.1 : 2.1);
 
       const dx = px - e.x;
       const dy = py - e.y;
@@ -3030,6 +4340,228 @@ export class SolarisEngine {
             e.aiTimer = (highIntensity ? 1.65 : 2.25) + Math.random() * 0.85;
           }
         }
+      } else if (e.type === 'MINI_BOSS') {
+        const desiredDist = 260;
+        const radial = dist > desiredDist ? 1 : dist < 170 ? -0.55 : 0.1;
+        const tangX = -dy / dist;
+        const tangY = dx / dist;
+        const moveSpd = MINI_BOSS_SPEED * Math.min(1.35, speedMult);
+
+        if (e.aiState === 'APPROACH') {
+          const tvx = ((dx / dist) * radial + tangX * 0.65) * moveSpd;
+          const tvy = ((dy / dist) * radial + tangY * 0.65) * moveSpd;
+          e.vx += (tvx - e.vx) * Math.min(1, dt * 2.8);
+          e.vy += (tvy - e.vy) * Math.min(1, dt * 2.8);
+          e.angle = angleToPlayer;
+          e.aiTimer -= dt;
+          if (e.aiTimer <= 0 && dist < 660) {
+            e.aiState = 'WINDUP';
+            e.aiTimer = MINI_BOSS_WINDUP;
+            e.targetAngle = angleToPlayer;
+            this.audio.playTelegraph();
+          }
+        } else if (e.aiState === 'WINDUP') {
+          e.vx *= Math.pow(0.03, dt);
+          e.vy *= Math.pow(0.03, dt);
+          if (e.aiTimer > 0.22) {
+            e.targetAngle = angleToPlayer;
+          }
+          e.angle = e.targetAngle;
+          e.aiTimer -= dt;
+          if (e.aiTimer <= 0) {
+            const pat = (e.patternIndex ?? 0) % 2;
+            if (pat === 0) {
+              // 5-shot fan
+              this.firePoolSafeFan(
+                e.x,
+                e.y,
+                e.targetAngle,
+                5,
+                0.44,
+                265 * Math.min(1.3, speedMult),
+                5.5,
+                2.8,
+                PALETTE.coral,
+                e.radius
+              );
+              this.spawnShockwave(e.x, e.y, 64, PALETTE.brass, 2.2, 0.28, false);
+            } else {
+              // Single large Bastion-style orb
+              const orbSpeed = 225 * Math.min(1.32, speedMult);
+              this.spawnBullet(
+                e.x + Math.cos(e.targetAngle) * e.radius,
+                e.y + Math.sin(e.targetAngle) * e.radius,
+                Math.cos(e.targetAngle) * orbSpeed,
+                Math.sin(e.targetAngle) * orbSpeed,
+                15,
+                1,
+                false,
+                3.8,
+                PALETTE.coralBright
+              );
+              this.spawnShockwave(e.x, e.y, 72, PALETTE.coralBright, 2.4, 0.3, false);
+            }
+            e.patternIndex = (e.patternIndex ?? 0) + 1;
+            e.aiState = 'ACTION';
+            e.aiTimer = 0.26;
+          }
+        } else if (e.aiState === 'ACTION') {
+          e.vx *= Math.pow(0.06, dt);
+          e.vy *= Math.pow(0.06, dt);
+          e.aiTimer -= dt;
+          if (e.aiTimer <= 0) {
+            e.aiState = 'COOLDOWN';
+            e.aiTimer = 0.68;
+          }
+        } else {
+          e.vx *= Math.pow(0.08, dt);
+          e.vy *= Math.pow(0.08, dt);
+          e.angle = angleToPlayer;
+          e.aiTimer -= dt;
+          if (e.aiTimer <= 0) {
+            e.aiState = 'APPROACH';
+            e.aiTimer = 1.1 + Math.random() * 0.4;
+          }
+        }
+      } else if (e.type === 'BOSS') {
+        const hpRatio = e.hp / Math.max(1, e.maxHp);
+        const phase = hpRatio <= 0.33 ? 3 : hpRatio <= 0.66 ? 2 : 1;
+        if (phase > (e.phase ?? 1)) {
+          e.phase = phase;
+          this.spawnShockwave(e.x, e.y, 130, PALETTE.coralBright, 2.8, 0.45, true);
+          this.spawnBurst(e.x, e.y, 14, PALETTE.brass, 220, 3.0, true);
+          this.audio.playTelegraph();
+          this.shakeIntensity = Math.max(this.shakeIntensity, 7);
+        }
+
+        const enrageMult = phase === 3 ? 1.32 : phase === 2 ? 1.14 : 1.0;
+        const desiredDist = 265;
+        const radial = dist > desiredDist ? 1 : dist < 175 ? -0.5 : 0.08;
+        const tangX = -dy / dist;
+        const tangY = dx / dist;
+        const moveSpd = BOSS_SPEED * enrageMult * Math.min(1.35, speedMult);
+        const step = e.patternIndex ?? 0;
+        const atkKind = this.getBossAttackKind(phase, step);
+
+        if (e.aiState === 'APPROACH') {
+          const tvx = ((dx / dist) * radial + tangX * 0.6) * moveSpd;
+          const tvy = ((dy / dist) * radial + tangY * 0.6) * moveSpd;
+          e.vx += (tvx - e.vx) * Math.min(1, dt * 2.5);
+          e.vy += (tvy - e.vy) * Math.min(1, dt * 2.5);
+          e.angle = angleToPlayer;
+          e.aiTimer -= dt;
+          if (e.aiTimer <= 0) {
+            e.aiState = 'WINDUP';
+            e.aiTimer = phase === 3 ? 0.62 : BOSS_WINDUP;
+            e.targetAngle = angleToPlayer;
+            this.audio.playTelegraph();
+          }
+        } else if (e.aiState === 'WINDUP') {
+          e.vx *= Math.pow(0.02, dt);
+          e.vy *= Math.pow(0.02, dt);
+          if (e.aiTimer > 0.24) {
+            e.targetAngle = angleToPlayer;
+          }
+          e.angle = e.targetAngle;
+          e.aiTimer -= dt;
+          if (e.aiTimer <= 0) {
+            if (atkKind === 0) {
+              // 7-shot fan
+              this.firePoolSafeFan(
+                e.x,
+                e.y,
+                e.targetAngle,
+                7,
+                0.58,
+                275 * Math.min(1.32, speedMult) * (phase === 3 ? 1.1 : 1),
+                5.5,
+                3.0,
+                PALETTE.coral,
+                e.radius
+              );
+              this.spawnShockwave(e.x, e.y, 82, PALETTE.brass, 2.5, 0.32, false);
+              e.aiTimer = 0.25;
+            } else if (atkKind === 1) {
+              // 12-shot full ring
+              const avail = this.freeBullets.length;
+              const ringCount = Math.min(12, avail);
+              const ringSpeed = 235 * Math.min(1.3, speedMult) * (phase === 3 ? 1.12 : 1);
+              for (let k = 0; k < ringCount; k++) {
+                const a = e.targetAngle + (k * Math.PI * 2) / Math.max(1, ringCount);
+                this.spawnBullet(
+                  e.x + Math.cos(a) * e.radius,
+                  e.y + Math.sin(a) * e.radius,
+                  Math.cos(a) * ringSpeed,
+                  Math.sin(a) * ringSpeed,
+                  6,
+                  1,
+                  false,
+                  3.2,
+                  PALETTE.coralBright
+                );
+              }
+              this.spawnShockwave(e.x, e.y, 110, PALETTE.coralBright, 2.6, 0.38, true);
+              e.aiTimer = 0.28;
+            } else if (atkKind === 2) {
+              // Phase 3 telegraphed dash lunge
+              const lungeSpeed = 520 * Math.min(1.32, speedMult);
+              e.vx = Math.cos(e.targetAngle) * lungeSpeed;
+              e.vy = Math.sin(e.targetAngle) * lungeSpeed;
+              this.spawnBurst(e.x, e.y, 12, PALETTE.coralBright, 190, 3.0, true);
+              this.spawnShockwave(e.x, e.y, 95, PALETTE.coral, 2.8, 0.32, false);
+              e.aiTimer = 0.48;
+            } else {
+              // Heavy aimed orb
+              const orbSpeed = 235 * Math.min(1.32, speedMult);
+              this.spawnBullet(
+                e.x + Math.cos(e.targetAngle) * e.radius,
+                e.y + Math.sin(e.targetAngle) * e.radius,
+                Math.cos(e.targetAngle) * orbSpeed,
+                Math.sin(e.targetAngle) * orbSpeed,
+                16,
+                1,
+                false,
+                4.0,
+                PALETTE.coralBright
+              );
+              this.spawnShockwave(e.x, e.y, 88, PALETTE.coralBright, 2.5, 0.34, false);
+              e.aiTimer = 0.25;
+            }
+            e.patternIndex = step + 1;
+            e.aiState = 'ACTION';
+          }
+        } else if (e.aiState === 'ACTION') {
+          if (Math.hypot(e.vx, e.vy) > 240 && Math.random() < 0.8) {
+            this.spawnParticle(
+              e.x,
+              e.y,
+              -e.vx * 0.14,
+              -e.vy * 0.14,
+              3.4,
+              0.24,
+              PALETTE.coralBright,
+              0.9,
+              'spark'
+            );
+          } else {
+            e.vx *= Math.pow(0.08, dt);
+            e.vy *= Math.pow(0.08, dt);
+          }
+          e.aiTimer -= dt;
+          if (e.aiTimer <= 0) {
+            e.aiState = 'COOLDOWN';
+            e.aiTimer = phase === 3 ? 0.44 : 0.7;
+          }
+        } else {
+          e.vx *= Math.pow(0.04, dt);
+          e.vy *= Math.pow(0.04, dt);
+          e.angle = angleToPlayer;
+          e.aiTimer -= dt;
+          if (e.aiTimer <= 0) {
+            e.aiState = 'APPROACH';
+            e.aiTimer = phase === 3 ? 0.65 : phase === 2 ? 0.92 : 1.15;
+          }
+        }
       }
 
       e.x += e.vx * dt;
@@ -3041,7 +4573,7 @@ export class SolarisEngine {
         const backX = e.x - Math.cos(e.angle) * (e.radius * 0.95);
         const backY = e.y - Math.sin(e.angle) * (e.radius * 0.95);
         const exhaustColor =
-          e.type === 'STRIKER'
+          e.type === 'STRIKER' || e.type === 'BOSS'
             ? PALETTE.coralBright
             : e.type === 'SPLITTER'
               ? PALETTE.teal
@@ -3053,7 +4585,7 @@ export class SolarisEngine {
           backY + (Math.random() - 0.5) * 5,
           Math.cos(spreadAngle) * exhaustSpd,
           Math.sin(spreadAngle) * exhaustSpd,
-          e.type === 'BASTION' ? 2.6 : 1.9,
+          e.type === 'BASTION' || e.type === 'MINI_BOSS' || e.type === 'BOSS' ? 2.6 : 1.9,
           0.22 + Math.random() * 0.14,
           exhaustColor,
           0.9,
@@ -3068,20 +4600,25 @@ export class SolarisEngine {
         const sdist = Math.hypot(sdx, sdy);
         const minDist = e.radius + other.radius + 4;
         if (sdist > 0 && sdist < minDist) {
-          const push = (minDist - sdist) * 0.35;
+          const overlap = minDist - sdist;
           const nx = sdx / sdist;
           const ny = sdy / sdist;
-          e.x += nx * push;
-          e.y += ny * push;
-          other.x -= nx * push;
-          other.y -= ny * push;
+          const eBoss = e.type === 'MINI_BOSS' || e.type === 'BOSS';
+          const oBoss = other.type === 'MINI_BOSS' || other.type === 'BOSS';
+          const wE = eBoss && !oBoss ? 0.1 : !eBoss && oBoss ? 0.6 : 0.35;
+          const wO = oBoss && !eBoss ? 0.1 : !oBoss && eBoss ? 0.6 : 0.35;
+          e.x += nx * overlap * wE;
+          e.y += ny * overlap * wE;
+          other.x -= nx * overlap * wO;
+          other.y -= ny * overlap * wO;
         }
       }
 
       const pdist = Math.hypot(e.x - px, e.y - py);
       if (pdist < e.radius + this.player.radius - 3) {
         if (this.player.invulnTimer <= 0 && !this.playerDying) {
-          this.damagePlayer(e.x, e.y);
+          const isBoss = e.type === 'MINI_BOSS' || e.type === 'BOSS';
+          this.damagePlayer(e.x, e.y, isBoss);
           if (this.playerDying) break;
         }
       }
@@ -3107,27 +4644,38 @@ export class SolarisEngine {
       }
 
       if (b.fromPlayer) {
-        let hit = false;
+        let removeBullet = false;
         for (let j = this.enemies.length - 1; j >= 0; j--) {
           const e = this.enemies[j];
+          if (e.id === b.lastHitEnemyId || e.id === b.prevHitEnemyId) continue;
           const dist = Math.hypot(b.x - e.x, b.y - e.y);
           if (dist < b.radius + e.radius) {
+            const wasHeavy = e.type === 'BASTION' || e.type === 'MINI_BOSS' || e.type === 'BOSS';
             e.hp -= b.damage;
             e.hitFlash = 0.095;
-            e.vx += b.vx * 0.08;
-            e.vy += b.vy * 0.08;
+            if (e.type !== 'MINI_BOSS' && e.type !== 'BOSS') {
+              e.vx += b.vx * 0.08;
+              e.vy += b.vy * 0.08;
+            }
             this.spawnBurst(b.x, b.y, 4, PALETTE.ivory, 130, 2, true);
 
             if (e.hp <= 0) {
               this.destroyEnemy(j);
             } else {
-              this.audio.playHit(e.type === 'BASTION');
+              this.audio.playHit(wasHeavy);
             }
-            hit = true;
+
+            if (b.pierceLeft > 0) {
+              b.pierceLeft -= 1;
+              b.prevHitEnemyId = b.lastHitEnemyId;
+              b.lastHitEnemyId = e.id;
+            } else {
+              removeBullet = true;
+            }
             break;
           }
         }
-        if (hit) {
+        if (removeBullet) {
           this.releaseBulletAt(i);
         }
       } else {
@@ -3153,6 +4701,54 @@ export class SolarisEngine {
     const etype = e.type;
     this.releaseEnemyAt(index);
     this.kills += 1;
+
+    if (etype === 'MINI_BOSS' || etype === 'BOSS') {
+      const isMainBoss = etype === 'BOSS';
+      const bossPoints = isMainBoss
+        ? BOSS_SCORE_PER_TIER * Math.max(1, Math.floor(this.wave / 10))
+        : MINI_BOSS_SCORE_PER_TIER * Math.max(1, Math.floor(this.wave / 5));
+      this.addScore(bossPoints, ex, ey);
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.06);
+      this.shakeIntensity = Math.max(this.shakeIntensity, isMainBoss ? 22 : 16);
+
+      // Clear remaining spawn queue & enemy bullets, explode escorts immediately with 0 points
+      this.waveSpawnQueue.length = 0;
+      for (let i = this.bullets.length - 1; i >= 0; i--) {
+        if (!this.bullets[i].fromPlayer) {
+          this.releaseBulletAt(i);
+        }
+      }
+      for (let i = this.enemies.length - 1; i >= 0; i--) {
+        const esc = this.enemies[i];
+        const escX = esc.x;
+        const escY = esc.y;
+        this.releaseEnemyAt(i);
+        this.spawnAstrolabeExplosion(escX, escY, PALETTE.brass, PALETTE.coral, 'small');
+      }
+
+      // Drop overdrive sparks & optional repair core
+      const sparkCount = isMainBoss ? 14 : 8;
+      for (let s = 0; s < sparkCount; s++) {
+        const a = (s / sparkCount) * Math.PI * 2 + Math.random() * 0.3;
+        const spd = 85 + Math.random() * 110;
+        this.spawnSpark(ex, ey, Math.cos(a) * spd, Math.sin(a) * spd, 10.0, 20, 'overdrive');
+      }
+      if (this.player.hp < this.player.maxHp) {
+        const a = Math.random() * Math.PI * 2;
+        this.spawnSpark(ex, ey, Math.cos(a) * 55, Math.sin(a) * 55, 12.0, 50, 'repair');
+      }
+
+      // Trigger 3 staggered 'large' explosions over 1.2s (first one immediately on subIndex 0)
+      this.bossDeathTimer = BOSS_DEATH_DELAY;
+      this.bossDeathX = ex;
+      this.bossDeathY = ey;
+      this.bossDeathKind = etype;
+      this.bossDeathSubIndex = 1;
+      this.spawnAstrolabeExplosion(ex, ey, PALETTE.coralBright, PALETTE.brass, 'large');
+      this.audio.playEnemyDestroy('large');
+      this.emitHud();
+      return;
+    }
 
     const isHeavy = etype === 'BASTION' || etype === 'SPLITTER';
     const basePoints =
@@ -3230,16 +4826,17 @@ export class SolarisEngine {
     this.emitHud();
   }
 
-  private damagePlayer(sourceX: number, sourceY: number): void {
+  private damagePlayer(sourceX: number, sourceY: number, isBossContact = false): void {
     const p = this.player;
     p.hp -= 1;
-    p.invulnTimer = 1.25;
+    p.invulnTimer = isBossContact ? 0.75 : 1.25;
     this.combo = 1;
     this.comboTimer = 0;
 
     const angle = Math.atan2(p.y - sourceY, p.x - sourceX);
-    p.vx = Math.cos(angle) * 300;
-    p.vy = Math.sin(angle) * 300;
+    const knockSpd = isBossContact ? 210 : 300;
+    p.vx = Math.cos(angle) * knockSpd;
+    p.vy = Math.sin(angle) * knockSpd;
 
     this.shakeIntensity = 12;
     this.shakePhase = 0;
@@ -3250,8 +4847,9 @@ export class SolarisEngine {
     this.spawnBurst(p.x, p.y, 20, PALETTE.coralBright, 260, 3.2, true);
     this.spawnShockwave(p.x, p.y, 165, PALETTE.coral, 3.0, 0.4, false);
 
-    // Defensive pulse pushes nearby enemies and clears immediate bullets
+    // Defensive pulse pushes nearby regular enemies and clears immediate bullets
     for (const e of this.enemies) {
+      if (e.type === 'MINI_BOSS' || e.type === 'BOSS') continue;
       const dx = e.x - p.x;
       const dy = e.y - p.y;
       const d = Math.hypot(dx, dy) || 1;
@@ -3266,6 +4864,31 @@ export class SolarisEngine {
       if (!b.fromPlayer && Math.hypot(b.x - p.x, b.y - p.y) <= 190) {
         this.releaseBulletAt(i);
       }
+    }
+
+    if (
+      p.hp === 1 &&
+      this.getUpgradeLevel('emergencyRepair') > 0 &&
+      this.emergencyRepairCooldownWaves <= 0
+    ) {
+      this.emergencyRepairCooldownWaves = 2;
+      p.hp = Math.min(p.maxHp, p.hp + 3);
+      if (p.hp >= p.maxHp) {
+        this.hullHealProgress = 0;
+      }
+      this.repairAnimTimer = this.repairAnimDuration;
+      this.repairPulseId += 1;
+      this.repairMoteAccum = 0;
+      this.audio.playHullPressurize(p.hp >= p.maxHp);
+      this.spawnFloatingText(
+        p.x,
+        p.y - 30,
+        -44,
+        translate(this.lang, 'floating.emergencyRepair'),
+        '#7AE4FF',
+        1.35
+      );
+      this.spawnShockwave(p.x, p.y, 185, '#7AE4FF', 2.8, 0.55, true);
     }
 
     if (p.hp <= 0) {
@@ -3288,6 +4911,8 @@ export class SolarisEngine {
 
   private updateSparks(dt: number): void {
     const p = this.player;
+    const magnetMult = 1 + 0.6 * this.getUpgradeLevel('sparkMagnet');
+    const chargeMult = 1 + 0.2 * this.getUpgradeLevel('overdriveCharge');
     for (let i = this.sparks.length - 1; i >= 0; i--) {
       const s = this.sparks[i];
       s.life -= dt;
@@ -3300,7 +4925,7 @@ export class SolarisEngine {
       const dy = p.y - s.y;
       const dist = Math.hypot(dx, dy) || 1;
 
-      const pullRadius = s.kind === 'repair' ? 205 : 185;
+      const pullRadius = (s.kind === 'repair' ? 205 : 185) * magnetMult;
       if (dist < pullRadius) {
         const pull = (1 - dist / pullRadius) * 1450;
         s.vx += (dx / dist) * pull * dt;
@@ -3328,7 +4953,7 @@ export class SolarisEngine {
           this.audio.playSparkPickup(this.combo);
 
           if (p.overdriveTimer <= 0) {
-            p.overdriveCharge = Math.min(100, p.overdriveCharge + 7.5);
+            p.overdriveCharge = Math.min(100, p.overdriveCharge + 7.5 * chargeMult);
             if (p.overdriveCharge >= 100) {
               this.activateOverdrive();
             }
@@ -3395,8 +5020,13 @@ export class SolarisEngine {
 
   private activateOverdrive(): void {
     const p = this.player;
+    const odPlusLvl = this.getUpgradeLevel('overdrivePlus');
     p.overdriveTimer = p.overdriveDuration;
     p.overdriveCharge = 100;
+    if (odPlusLvl > 0) {
+      p.invulnTimer = Math.max(p.invulnTimer, 1.4 + 0.5 * odPlusLvl);
+      this.spawnShockwave(p.x, p.y, 150, '#7AE4FF', 2.4, 0.42, false);
+    }
     this.audio.playOverdrive();
     this.vibrate([16, 20, 24]);
     this.hitstopTimer = Math.max(this.hitstopTimer, 0.035);
@@ -3415,6 +5045,7 @@ export class SolarisEngine {
     }
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
+      if (e.type === 'MINI_BOSS' || e.type === 'BOSS') continue;
       const dx = e.x - p.x;
       const dy = e.y - p.y;
       const d = Math.hypot(dx, dy) || 1;
@@ -3478,6 +5109,26 @@ export class SolarisEngine {
     const p = this.player;
     const q = (val: number): number => Math.round(Math.max(0, Math.min(1, val)) * 50) / 50;
 
+    let bossEnemy: Enemy | null = null;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.type === 'MINI_BOSS' || e.type === 'BOSS') {
+        bossEnemy = e;
+        break;
+      }
+    }
+    const isBoss = bossEnemy !== null;
+    const bossKind: BossKind | null = bossEnemy
+      ? bossEnemy.type === 'BOSS'
+        ? 'BOSS'
+        : 'MINI_BOSS'
+      : null;
+    const bossHpRatio = bossEnemy ? q(bossEnemy.hp / Math.max(1, bossEnemy.maxHp)) : 0;
+    const bossPhase = bossEnemy ? (bossEnemy.phase ?? 1) : 1;
+    const upgradeTier = this.state === 'UPGRADE' ? this.upgradeTier : null;
+    const upgradeChoices = this.state === 'UPGRADE' ? this.upgradeChoices : EMPTY_UPGRADE_CHOICES;
+    const upgradesRef = this.upgradesVersion > 0 ? this.upgrades : EMPTY_UPGRADES;
+
     const next: HudSnapshot = {
       state: this.state,
       score: this.score,
@@ -3499,6 +5150,14 @@ export class SolarisEngine {
       repairAnimRatio: q(this.repairAnimTimer / this.repairAnimDuration),
       repairPulseId: this.repairPulseId,
       hullHealProgress: p.hp < p.maxHp ? q(this.hullHealProgress) : 0,
+      isBoss,
+      bossKind,
+      bossHpRatio,
+      bossPhase,
+      upgradeTier,
+      upgradeChoices,
+      upgrades: upgradesRef,
+      upgradesVersion: this.upgradesVersion,
     };
 
     const prev = this.lastSentHud;
@@ -3523,7 +5182,14 @@ export class SolarisEngine {
       prev.damagePulseId === next.damagePulseId &&
       prev.repairAnimRatio === next.repairAnimRatio &&
       prev.repairPulseId === next.repairPulseId &&
-      prev.hullHealProgress === next.hullHealProgress
+      prev.hullHealProgress === next.hullHealProgress &&
+      prev.isBoss === next.isBoss &&
+      prev.bossKind === next.bossKind &&
+      prev.bossHpRatio === next.bossHpRatio &&
+      prev.bossPhase === next.bossPhase &&
+      prev.upgradeTier === next.upgradeTier &&
+      prev.upgradeChoices === next.upgradeChoices &&
+      prev.upgradesVersion === next.upgradesVersion
     ) {
       return;
     }
@@ -3595,6 +5261,7 @@ export class SolarisEngine {
 
     this.renderBackdrop(ctx, w, h);
 
+    this.renderDashTrails(ctx);
     this.renderSparks(ctx);
     this.renderEnemies(ctx);
     this.renderBullets(ctx);
@@ -3692,54 +5359,57 @@ export class SolarisEngine {
       }
     }
 
-    // 2. Dispersed Non-Overlapping Cosmic Scenery (Planets, Luminous Stars, Natural Satellites, Black Holes)
+    // 2. Dispersed Non-Overlapping Cosmic Scenery (Cached offscreen sprites + viewport culling)
     for (let i = 0; i < this.sceneryBodies.length; i++) {
       const body = this.sceneryBodies[i];
       const bx = body.normX * w - deepOffsetX;
       const by = body.normY * h - deepOffsetY;
       const br = Math.max(10, minDim * body.scale);
 
-      if (body.kind === 'star_body') {
-        const pulse = 0.92 + 0.08 * Math.sin(this.ambientTime * 1.6 + body.pulseOffset);
-        const coronaR = br * 2.35 * pulse;
+      const cullMargin =
+        body.kind === 'black_hole'
+          ? br * 3.1
+          : body.kind === 'star_body'
+            ? br * 2.55
+            : body.kind === 'planet'
+              ? body.hasRings
+                ? br * 2.18
+                : br * 1.55
+              : br + 4;
+      if (
+        bx + cullMargin < originX ||
+        bx - cullMargin > originX + spanW ||
+        by + cullMargin < originY ||
+        by - cullMargin > originY + spanH
+      ) {
+        continue;
+      }
 
+      const cachedBody = this.ensureSceneryBodyCache(i, body, br);
+
+      if (body.kind === 'star_body') {
+        if (cachedBody.kind !== 'simple') continue;
+        const pulse = 0.92 + 0.08 * Math.sin(this.ambientTime * 1.6 + body.pulseOffset);
         ctx.save();
         ctx.translate(bx, by);
         ctx.globalCompositeOperation = 'screen';
-
-        const halo = ctx.createRadialGradient(0, 0, br * 0.12, 0, 0, coronaR);
-        halo.addColorStop(0, body.coreHex);
-        halo.addColorStop(0.24, `rgba(${body.coronaRgb}, 0.72)`);
-        halo.addColorStop(0.55, `rgba(${body.coronaRgb}, 0.22)`);
-        halo.addColorStop(1, `rgba(${body.coronaRgb}, 0)`);
-        ctx.fillStyle = halo;
-        ctx.beginPath();
-        ctx.arc(0, 0, coronaR, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Crisp 4-point stellar diffraction spikes
-        ctx.rotate(body.rayAngle);
-        ctx.fillStyle = `rgba(${body.coronaRgb}, 0.48)`;
-        for (let r = 0; r < 2; r++) {
-          ctx.rotate(Math.PI * 0.5);
-          ctx.beginPath();
-          ctx.ellipse(0, 0, coronaR * 0.92, Math.max(1.2, br * 0.09), 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        ctx.fillStyle = body.coreHex;
-        ctx.beginPath();
-        ctx.arc(0, 0, br * 0.42, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.scale(pulse, pulse);
+        ctx.drawImage(
+          cachedBody.canvas,
+          -cachedBody.halfSize,
+          -cachedBody.halfSize,
+          cachedBody.halfSize * 2,
+          cachedBody.halfSize * 2
+        );
         ctx.restore();
         continue;
       }
 
       if (body.kind === 'black_hole') {
+        if (cachedBody.kind !== 'black_hole') continue;
         const t = this.ambientTime;
         const spin = t * 0.48 * body.spinDir;
         const horizonR = br * 0.84;
-        const diskRx = br * 2.75;
         const diskRy = br * 0.46;
 
         const drawAsteroidChunk = (
@@ -3760,17 +5430,15 @@ export class SolarisEngine {
             else ctx.lineTo(px, py);
           }
           ctx.closePath();
-
-          // Lit rim facing the photon core, dark rocky far side
-          const toCoreA = Math.atan2(-ay, -ax) - rot;
-          const gx = Math.cos(toCoreA) * rad;
-          const gy = Math.sin(toCoreA) * rad;
-          const rockGrad = ctx.createLinearGradient(gx, gy, -gx, -gy);
-          rockGrad.addColorStop(0, '#64748B');
-          rockGrad.addColorStop(0.55, '#1E293B');
-          rockGrad.addColorStop(1, '#090E1A');
-          ctx.fillStyle = rockGrad;
+          ctx.fillStyle = '#1E293B';
           ctx.fill();
+
+          const toCoreA = Math.atan2(-ay, -ax) - rot;
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+          ctx.lineWidth = Math.max(0.7, rad * 0.28);
+          ctx.beginPath();
+          ctx.arc(0, 0, rad * 0.62, toCoreA - 0.9, toCoreA + 0.9);
+          ctx.stroke();
 
           ctx.strokeStyle = `rgba(${body.hotRgb}, 0.36)`;
           ctx.lineWidth = 0.7;
@@ -3781,62 +5449,25 @@ export class SolarisEngine {
         ctx.save();
         ctx.translate(bx, by);
 
-        // 1. Deep gravitational halo (secondary violet/indigo + primary electric glow)
-        const lensR = br * 2.95;
-        const lensGrad = ctx.createRadialGradient(0, 0, horizonR * 0.85, 0, 0, lensR);
-        lensGrad.addColorStop(0, `rgba(${body.secondaryRgb}, 0.36)`);
-        lensGrad.addColorStop(0.32, `rgba(${body.accretionRgb}, 0.24)`);
-        lensGrad.addColorStop(0.66, `rgba(${body.secondaryRgb}, 0.07)`);
-        lensGrad.addColorStop(1, 'rgba(11, 19, 32, 0)');
-        ctx.fillStyle = lensGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, lensR, 0, Math.PI * 2);
-        ctx.fill();
+        // 1-3. Cached static gravitational halo, lensing arcs, and back accretion band
+        ctx.drawImage(
+          cachedBody.backCanvas,
+          -cachedBody.halfSize,
+          -cachedBody.halfSize,
+          cachedBody.halfSize * 2,
+          cachedBody.halfSize * 2
+        );
 
-        // Rotate disk plane for relativistic lensing arches + back accretion plane
         ctx.save();
         ctx.rotate(body.diskTilt);
 
-        // 2. Gargantua-style gravitational lensing arcs wrapping over & under the shadow
-        ctx.save();
-        ctx.globalCompositeOperation = 'screen';
-        for (let lIdx = 0; lIdx < 6; lIdx++) {
-          const frac = lIdx / 5;
-          const archR = horizonR * (1.03 + frac * 0.48);
-          const stretchX = archR * (1.04 + frac * 0.16);
-          const alpha = (0.48 - frac * 0.34).toFixed(3);
-          ctx.strokeStyle =
-            lIdx < 2 ? `rgba(${body.hotRgb}, ${alpha})` : `rgba(${body.accretionRgb}, ${alpha})`;
-          ctx.lineWidth = Math.max(0.85, br * (0.048 - frac * 0.025));
-
-          // Upper warped halo stream
-          ctx.beginPath();
-          ctx.ellipse(0, -horizonR * 0.05, stretchX, archR * 1.06, 0, Math.PI * 1.02, Math.PI * 1.98);
-          ctx.stroke();
-
-          // Lower warped halo stream
-          ctx.beginPath();
-          ctx.ellipse(0, horizonR * 0.05, stretchX * 0.96, archR * 0.94, 0, Math.PI * 0.04, Math.PI * 0.96);
-          ctx.stroke();
-        }
-
-        // 3. Back half of accretion disk & swirling plasma filaments
-        const backGlow = ctx.createRadialGradient(0, 0, horizonR * 0.95, 0, 0, diskRx);
-        backGlow.addColorStop(0, `rgba(${body.hotRgb}, 0.62)`);
-        backGlow.addColorStop(0.32, `rgba(${body.accretionRgb}, 0.45)`);
-        backGlow.addColorStop(0.7, `rgba(${body.secondaryRgb}, 0.18)`);
-        backGlow.addColorStop(1, `rgba(${body.secondaryRgb}, 0)`);
-        ctx.strokeStyle = backGlow;
-        ctx.lineWidth = Math.max(4, br * 0.32);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, diskRx * 0.88, diskRy, 0, Math.PI, Math.PI * 2);
-        ctx.stroke();
-
         // Animated swirling inner accretion streaks (back half)
         ctx.save();
+        ctx.globalCompositeOperation = 'screen';
         ctx.lineCap = 'round';
-        for (let sIdx = 0; sIdx < 4; sIdx++) {
-          const sFrac = sIdx / 3;
+        const backStreakCount = this.effectiveQuality === 'low' ? 2 : 4;
+        for (let sIdx = 0; sIdx < backStreakCount; sIdx++) {
+          const sFrac = backStreakCount > 1 ? sIdx / (backStreakCount - 1) : 0;
           const rx = horizonR * (1.28 + sFrac * 1.48);
           const ry = diskRy * (0.42 + sFrac * 0.58);
           ctx.strokeStyle =
@@ -3852,116 +5483,44 @@ export class SolarisEngine {
         }
         ctx.setLineDash([]);
         ctx.restore();
-        ctx.restore(); // end screen blend for back lensing/disk
 
-        // Back orbiting rocky asteroids (behind the event horizon)
-        for (let d = 0; d < body.debris.length; d++) {
-          const deb = body.debris[d];
-          const orbA = deb.angleOffset + t * deb.speed * body.spinDir;
-          if (Math.sin(orbA) >= 0) continue;
-          const ax = Math.cos(orbA) * br * deb.orbitMul;
-          const ay = Math.sin(orbA) * diskRy * (deb.orbitMul / 2.2);
-          drawAsteroidChunk(ax, ay, Math.max(1.6, br * deb.sizeMul), deb.rotOffset + t * deb.rotSpeed, deb.pts);
+        // Back orbiting rocky asteroids (skipped on low quality)
+        if (this.effectiveQuality !== 'low') {
+          for (let d = 0; d < body.debris.length; d++) {
+            const deb = body.debris[d];
+            const orbA = deb.angleOffset + t * deb.speed * body.spinDir;
+            if (Math.sin(orbA) >= 0) continue;
+            const ax = Math.cos(orbA) * br * deb.orbitMul;
+            const ay = Math.sin(orbA) * diskRy * (deb.orbitMul / 2.2);
+            drawAsteroidChunk(
+              ax,
+              ay,
+              Math.max(1.6, br * deb.sizeMul),
+              deb.rotOffset + t * deb.rotSpeed,
+              deb.pts
+            );
+          }
         }
+        ctx.restore(); // restore unrotated before front sphere
 
-        ctx.restore(); // restore unrotated before sphere
-
-        // 4. Event Horizon Sphere (pitch-black void with subtle internal warped void contour)
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(0, 0, horizonR, 0, Math.PI * 2);
-        ctx.clip();
-
-        const voidGrad = ctx.createRadialGradient(
-          -body.flareSide * horizonR * 0.28,
-          horizonR * 0.2,
-          horizonR * 0.1,
-          0,
-          0,
-          horizonR * 1.05
+        // 4-5. Cached static event horizon sphere, photon ring, and front accretion disk
+        ctx.drawImage(
+          cachedBody.frontCanvas,
+          -cachedBody.halfSize,
+          -cachedBody.halfSize,
+          cachedBody.halfSize * 2,
+          cachedBody.halfSize * 2
         );
-        voidGrad.addColorStop(0, '#0C1322');
-        voidGrad.addColorStop(0.55, '#03060E');
-        voidGrad.addColorStop(1, '#010205');
-        ctx.fillStyle = voidGrad;
-        ctx.fillRect(-horizonR - 2, -horizonR - 2, horizonR * 2 + 4, horizonR * 2 + 4);
 
-        // Subtle warped interior void swirl (inspired by reference dark sphere depth)
-        ctx.strokeStyle = `rgba(${body.accretionRgb}, 0.09)`;
-        ctx.lineWidth = Math.max(1, br * 0.05);
-        ctx.beginPath();
-        ctx.arc(body.flareSide * horizonR * 0.16, -horizonR * 0.1, horizonR * 0.62, 0.4, 3.6);
-        ctx.stroke();
-        ctx.restore();
-
-        // Crisp luminous photon ring around the event horizon
-        ctx.save();
-        ctx.globalCompositeOperation = 'screen';
-        const rimGrad = ctx.createLinearGradient(
-          -horizonR * body.flareSide,
-          horizonR * 0.5,
-          horizonR * body.flareSide,
-          -horizonR * 0.5
-        );
-        rimGrad.addColorStop(0, `rgba(${body.secondaryRgb}, 0.42)`);
-        rimGrad.addColorStop(0.52, `rgba(${body.accretionRgb}, 0.78)`);
-        rimGrad.addColorStop(1, `rgba(${body.hotRgb}, 0.96)`);
-        ctx.strokeStyle = rimGrad;
-        ctx.lineWidth = Math.max(1.5, br * 0.07);
-        ctx.beginPath();
-        ctx.arc(0, 0, horizonR + 0.6, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Thin bright crescent photon edge on Doppler-boosted side
-        ctx.strokeStyle = `rgba(${body.hotRgb}, 0.85)`;
-        ctx.lineWidth = Math.max(1, br * 0.04);
-        const crescentBase = body.flareSide > 0 ? -0.45 : Math.PI - 0.45;
-        ctx.beginPath();
-        ctx.arc(0, 0, horizonR + 1.2, crescentBase - 0.85, crescentBase + 0.85);
-        ctx.stroke();
-        ctx.restore();
-
-        // 5. Front Accretion Disk & Debris crossing across the black hole face
         ctx.save();
         ctx.rotate(body.diskTilt);
 
+        // Animated foreground plasma flow lines
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-
-        // Outer electric plasma band crossing front
-        const frontGrad = ctx.createRadialGradient(0, 0, horizonR * 0.8, 0, 0, diskRx);
-        frontGrad.addColorStop(0, `rgba(${body.hotRgb}, 0.86)`);
-        frontGrad.addColorStop(0.36, `rgba(${body.accretionRgb}, 0.68)`);
-        frontGrad.addColorStop(0.75, `rgba(${body.secondaryRgb}, 0.24)`);
-        frontGrad.addColorStop(1, `rgba(${body.secondaryRgb}, 0)`);
-        ctx.strokeStyle = frontGrad;
-        ctx.lineWidth = Math.max(3.6, br * 0.26);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, diskRx * 0.9, diskRy, 0, 0.02, Math.PI - 0.02);
-        ctx.stroke();
-
-        // Razor-sharp inner white-hot accretion ribbon crossing front
-        ctx.strokeStyle = `rgba(${body.hotRgb}, 0.88)`;
-        ctx.lineWidth = Math.max(1.4, br * 0.085);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, br * 1.85, diskRy * 0.62, 0, 0.08, Math.PI - 0.08);
-        ctx.stroke();
-
-        // Diagonal relativistic plasma jet / disk wing streaks extending outward
-        const wingGrad = ctx.createLinearGradient(-diskRx * 1.12, 0, diskRx * 1.12, 0);
-        wingGrad.addColorStop(0, 'rgba(0,0,0,0)');
-        wingGrad.addColorStop(0.24, `rgba(${body.accretionRgb}, 0.48)`);
-        wingGrad.addColorStop(0.5, `rgba(${body.hotRgb}, 0.72)`);
-        wingGrad.addColorStop(0.76, `rgba(${body.accretionRgb}, 0.48)`);
-        wingGrad.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = wingGrad;
-        ctx.beginPath();
-        ctx.ellipse(0, diskRy * 0.16, diskRx * 1.12, Math.max(1.2, br * 0.06), 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Animated foreground plasma flow lines
         ctx.lineCap = 'round';
-        for (let fIdx = 0; fIdx < 3; fIdx++) {
+        const frontFlowCount = this.effectiveQuality === 'low' ? 2 : 3;
+        for (let fIdx = 0; fIdx < frontFlowCount; fIdx++) {
           const rx = horizonR * (1.24 + fIdx * 0.56);
           const ry = diskRy * (0.48 + fIdx * 0.28);
           ctx.strokeStyle =
@@ -3976,44 +5535,57 @@ export class SolarisEngine {
         ctx.setLineDash([]);
         ctx.restore();
 
-        // Front orbiting rocky asteroids & shredded debris fragments
-        for (let d = 0; d < body.debris.length; d++) {
-          const deb = body.debris[d];
-          const orbA = deb.angleOffset + t * deb.speed * body.spinDir;
-          if (Math.sin(orbA) < 0) continue;
-          const ax = Math.cos(orbA) * br * deb.orbitMul;
-          const ay = Math.sin(orbA) * diskRy * (deb.orbitMul / 2.2);
-          drawAsteroidChunk(ax, ay, Math.max(1.8, br * deb.sizeMul), deb.rotOffset + t * deb.rotSpeed, deb.pts);
+        // Front orbiting rocky asteroids (skipped on low quality)
+        if (this.effectiveQuality !== 'low') {
+          for (let d = 0; d < body.debris.length; d++) {
+            const deb = body.debris[d];
+            const orbA = deb.angleOffset + t * deb.speed * body.spinDir;
+            if (Math.sin(orbA) < 0) continue;
+            const ax = Math.cos(orbA) * br * deb.orbitMul;
+            const ay = Math.sin(orbA) * diskRy * (deb.orbitMul / 2.2);
+            drawAsteroidChunk(
+              ax,
+              ay,
+              Math.max(1.8, br * deb.sizeMul),
+              deb.rotOffset + t * deb.rotSpeed,
+              deb.pts
+            );
+          }
         }
 
-        // 6. Relativistic Doppler Hotspot & Anamorphic Lens-Flare Glint (as in reference images)
+        // 6. Relativistic Doppler Hotspot (cached glow sprites) & optional Anamorphic Flare Streak
         const flareX = body.flareSide * horizonR * 1.06;
         const flareY = -horizonR * 0.26;
         const flarePulse = 0.88 + 0.12 * Math.sin(t * 2.2);
+        const hotspotR = br * 0.92 * flarePulse;
 
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-        const hotspot = ctx.createRadialGradient(flareX, flareY, 0, flareX, flareY, br * 0.92 * flarePulse);
-        hotspot.addColorStop(0, `rgba(${body.hotRgb}, 0.95)`);
-        hotspot.addColorStop(0.28, `rgba(${body.accretionRgb}, 0.56)`);
-        hotspot.addColorStop(1, `rgba(${body.accretionRgb}, 0)`);
-        ctx.fillStyle = hotspot;
-        ctx.beginPath();
-        ctx.arc(flareX, flareY, br * 0.92 * flarePulse, 0, Math.PI * 2);
-        ctx.fill();
+        const outerHotspot = this.getGlowSprite(body.accretionRgb, hotspotR);
+        ctx.globalAlpha = 0.64;
+        ctx.drawImage(
+          outerHotspot,
+          flareX - hotspotR,
+          flareY - hotspotR,
+          hotspotR * 2,
+          hotspotR * 2
+        );
+        const innerHotspot = this.getGlowSprite(body.hotRgb, hotspotR * 0.45);
+        ctx.globalAlpha = 0.92;
+        ctx.drawImage(
+          innerHotspot,
+          flareX - hotspotR * 0.45,
+          flareY - hotspotR * 0.45,
+          hotspotR * 0.9,
+          hotspotR * 0.9
+        );
 
-        // Razor-thin anamorphic flare streak piercing across the Doppler hotspot
-        const streakLen = br * 2.55 * flarePulse;
-        const streakGrad = ctx.createLinearGradient(flareX - streakLen, flareY, flareX + streakLen, flareY);
-        streakGrad.addColorStop(0, `rgba(${body.accretionRgb}, 0)`);
-        streakGrad.addColorStop(0.35, `rgba(${body.accretionRgb}, 0.45)`);
-        streakGrad.addColorStop(0.5, `rgba(${body.hotRgb}, 0.92)`);
-        streakGrad.addColorStop(0.65, `rgba(${body.accretionRgb}, 0.45)`);
-        streakGrad.addColorStop(1, `rgba(${body.accretionRgb}, 0)`);
-        ctx.fillStyle = streakGrad;
-        ctx.beginPath();
-        ctx.ellipse(flareX, flareY, streakLen, Math.max(1.1, br * 0.042), 0, 0, Math.PI * 2);
-        ctx.fill();
+        if (this.effectiveQuality !== 'low' && cachedBody.streakCanvas) {
+          ctx.globalAlpha = 1;
+          const sw = cachedBody.streakHalfW * flarePulse;
+          const sh = cachedBody.streakHalfH;
+          ctx.drawImage(cachedBody.streakCanvas, flareX - sw, flareY - sh, sw * 2, sh * 2);
+        }
         ctx.restore();
 
         ctx.restore(); // end diskTilt
@@ -4021,172 +5593,16 @@ export class SolarisEngine {
         continue;
       }
 
-      if (body.kind === 'moon') {
-        const lx = Math.cos(body.lightAngle);
-        const ly = Math.sin(body.lightAngle);
-
-        ctx.save();
-        ctx.translate(bx, by);
-        ctx.beginPath();
-        ctx.arc(0, 0, br, 0, Math.PI * 2);
-        ctx.clip();
-
-        const moonGrad = ctx.createRadialGradient(
-          lx * br * 0.42,
-          ly * br * 0.42,
-          br * 0.06,
-          -lx * br * 0.25,
-          -ly * br * 0.25,
-          br * 1.32
+      // Moon & Planet (100% static cached offscreen canvas)
+      if (cachedBody.kind === 'simple') {
+        ctx.drawImage(
+          cachedBody.canvas,
+          bx - cachedBody.halfSize,
+          by - cachedBody.halfSize,
+          cachedBody.halfSize * 2,
+          cachedBody.halfSize * 2
         );
-        moonGrad.addColorStop(0, body.litHex);
-        moonGrad.addColorStop(0.5, body.midHex);
-        moonGrad.addColorStop(0.88, body.darkHex);
-        moonGrad.addColorStop(1, '#060A13');
-        ctx.fillStyle = moonGrad;
-        ctx.fillRect(-br - 1, -br - 1, br * 2 + 2, br * 2 + 2);
-
-        // Natural satellite impact craters
-        for (let c = 0; c < body.craters.length; c++) {
-          const cr = body.craters[c];
-          const cx0 = cr.dx * br;
-          const cy0 = cr.dy * br;
-          const cRad = cr.r * br;
-          ctx.fillStyle = 'rgba(7, 11, 20, 0.26)';
-          ctx.beginPath();
-          ctx.arc(cx0, cy0, cRad, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = `rgba(${body.rimRgb}, 0.22)`;
-          ctx.lineWidth = 0.8;
-          ctx.beginPath();
-          ctx.arc(cx0, cy0, cRad, body.lightAngle - 1.1, body.lightAngle + 1.1);
-          ctx.stroke();
-        }
-
-        // Terminator shadow
-        const mNight = ctx.createRadialGradient(
-          lx * br * 0.55,
-          ly * br * 0.55,
-          br * 0.3,
-          0,
-          0,
-          br * 1.04
-        );
-        mNight.addColorStop(0, 'rgba(7, 11, 20, 0)');
-        mNight.addColorStop(0.76, 'rgba(7, 11, 20, 0.42)');
-        mNight.addColorStop(1, 'rgba(7, 11, 20, 0.84)');
-        ctx.fillStyle = mNight;
-        ctx.fillRect(-br - 1, -br - 1, br * 2 + 2, br * 2 + 2);
-        ctx.restore();
-        continue;
       }
-
-      // Planet
-      const plR = br;
-      const lx = Math.cos(body.lightAngle);
-      const ly = Math.sin(body.lightAngle);
-
-      ctx.save();
-      ctx.translate(bx, by);
-
-      const atmoHalo = ctx.createRadialGradient(
-        lx * plR * 0.28,
-        ly * plR * 0.28,
-        plR * 0.85,
-        0,
-        0,
-        plR * 1.48
-      );
-      atmoHalo.addColorStop(0, `rgba(${body.rimRgb}, 0.22)`);
-      atmoHalo.addColorStop(0.55, `rgba(${body.rimRgb}, 0.07)`);
-      atmoHalo.addColorStop(1, `rgba(${body.rimRgb}, 0)`);
-      ctx.fillStyle = atmoHalo;
-      ctx.beginPath();
-      ctx.arc(0, 0, plR * 1.48, 0, Math.PI * 2);
-      ctx.fill();
-
-      if (body.hasRings) {
-        ctx.save();
-        ctx.rotate(body.ringTilt);
-        ctx.strokeStyle = `rgba(${body.rimRgb}, 0.28)`;
-        ctx.lineWidth = Math.max(2.2, plR * 0.14);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, plR * 2.05, plR * 0.46, 0, Math.PI, Math.PI * 2);
-        ctx.stroke();
-        ctx.strokeStyle = `rgba(${body.bandRgb}, 0.14)`;
-        ctx.lineWidth = Math.max(1.2, plR * 0.06);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, plR * 1.72, plR * 0.38, 0, Math.PI, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(0, 0, plR, 0, Math.PI * 2);
-      ctx.clip();
-
-      const sphereGrad = ctx.createRadialGradient(
-        lx * plR * 0.45,
-        ly * plR * 0.45,
-        plR * 0.08,
-        -lx * plR * 0.25,
-        -ly * plR * 0.25,
-        plR * 1.38
-      );
-      sphereGrad.addColorStop(0, body.litHex);
-      sphereGrad.addColorStop(0.46, body.midHex);
-      sphereGrad.addColorStop(0.86, body.darkHex);
-      sphereGrad.addColorStop(1, '#070B14');
-      ctx.fillStyle = sphereGrad;
-      ctx.fillRect(-plR - 2, -plR - 2, plR * 2 + 4, plR * 2 + 4);
-
-      ctx.save();
-      ctx.rotate(body.ringTilt * 0.65);
-      ctx.fillStyle = `rgba(${body.bandRgb}, 0.11)`;
-      ctx.fillRect(-plR * 1.1, -plR * 0.38, plR * 2.2, plR * 0.14);
-      ctx.fillStyle = `rgba(${body.bandRgb}, 0.07)`;
-      ctx.fillRect(-plR * 1.1, plR * 0.1, plR * 2.2, plR * 0.18);
-      ctx.restore();
-
-      const nightGrad = ctx.createRadialGradient(
-        lx * plR * 0.55,
-        ly * plR * 0.55,
-        plR * 0.35,
-        0,
-        0,
-        plR * 1.05
-      );
-      nightGrad.addColorStop(0, 'rgba(7, 11, 20, 0)');
-      nightGrad.addColorStop(0.75, 'rgba(7, 11, 20, 0.38)');
-      nightGrad.addColorStop(1, 'rgba(7, 11, 20, 0.82)');
-      ctx.fillStyle = nightGrad;
-      ctx.fillRect(-plR - 2, -plR - 2, plR * 2 + 4, plR * 2 + 4);
-
-      ctx.strokeStyle = `rgba(${body.rimRgb}, 0.45)`;
-      ctx.lineWidth = Math.max(1.2, plR * 0.04);
-      ctx.beginPath();
-      ctx.arc(0, 0, plR - 0.5, body.lightAngle - 1.15, body.lightAngle + 1.15);
-      ctx.stroke();
-      ctx.restore();
-
-      if (body.hasRings) {
-        ctx.save();
-        ctx.rotate(body.ringTilt);
-        ctx.strokeStyle = `rgba(${body.rimRgb}, 0.36)`;
-        ctx.lineWidth = Math.max(2.2, plR * 0.14);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, plR * 2.05, plR * 0.46, 0, 0, Math.PI);
-        ctx.stroke();
-        ctx.strokeStyle = `rgba(${body.bandRgb}, 0.18)`;
-        ctx.lineWidth = Math.max(1.2, plR * 0.06);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, plR * 1.72, plR * 0.38, 0, 0, Math.PI);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      ctx.restore();
     }
 
     // 3. Endless Deep-Space Starfield (100% / 70% / 40% by quality)
@@ -4232,15 +5648,18 @@ export class SolarisEngine {
         ctx.lineTo(axisSpan, 0);
         ctx.stroke();
 
-        const tickOffsets = [innerGap + (axisSpan - innerGap) * 0.45, axisSpan];
-        for (const tx of tickOffsets) {
-          ctx.beginPath();
-          ctx.moveTo(-tx, -7);
-          ctx.lineTo(-tx, 7);
-          ctx.moveTo(tx, -7);
-          ctx.lineTo(tx, 7);
-          ctx.stroke();
-        }
+        const tick1 = innerGap + (axisSpan - innerGap) * 0.45;
+        const tick2 = axisSpan;
+        ctx.beginPath();
+        ctx.moveTo(-tick1, -7);
+        ctx.lineTo(-tick1, 7);
+        ctx.moveTo(tick1, -7);
+        ctx.lineTo(tick1, 7);
+        ctx.moveTo(-tick2, -7);
+        ctx.lineTo(-tick2, 7);
+        ctx.moveTo(tick2, -7);
+        ctx.lineTo(tick2, 7);
+        ctx.stroke();
       }
     }
 
@@ -4413,7 +5832,9 @@ export class SolarisEngine {
 
     // 2. Volumetric Translucent Nebula Light Curtains tightly aligned with the ship's exact movement vector
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    if (this.effectiveQuality !== 'low') {
+      ctx.globalCompositeOperation = 'lighter';
+    }
     ctx.translate(vpX, vpY);
 
     const beamCount =
@@ -4617,7 +6038,11 @@ export class SolarisEngine {
       ctx.fillRect(-0.02 * shipW, -0.29 * shipH, 0.4 * shipW, 0.38 * shipH);
 
       // Animated warp light streaks gliding backward across the curved glass
-      ctx.globalCompositeOperation = 'lighter';
+      if (this.effectiveQuality !== 'low') {
+        ctx.globalCompositeOperation = 'lighter';
+      } else {
+        ctx.globalCompositeOperation = 'source-over';
+      }
       ctx.lineCap = 'round';
       const localCos = Math.cos(baseFuselageAngle);
       const localSin = Math.sin(baseFuselageAngle);
@@ -4837,10 +6262,224 @@ export class SolarisEngine {
     ctx.stroke();
   }
 
+  private renderDashTrails(ctx: CanvasRenderingContext2D): void {
+    const isLow = this.effectiveQuality === 'low';
+    for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
+      const node = this.dashTrailPool[i];
+      if (!node.active) continue;
+      const alpha = Math.max(0, node.life / node.maxLife);
+      ctx.save();
+      ctx.translate(node.x, node.y);
+      if (!isLow) {
+        if (this.effectiveQuality === 'high') {
+          ctx.globalCompositeOperation = 'lighter';
+          const glow = this.getGlowSprite('#3EC1B0', node.radius * 1.15);
+          ctx.globalAlpha = alpha * 0.45;
+          ctx.drawImage(glow, -node.radius * 1.15, -node.radius * 1.15, node.radius * 2.3, node.radius * 2.3);
+        } else {
+          ctx.globalAlpha = alpha * 0.25;
+          ctx.fillStyle = '#3EC1B0';
+          ctx.beginPath();
+          ctx.arc(0, 0, node.radius * 0.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = alpha * 0.72;
+      ctx.strokeStyle = '#7AE4FF';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, node.radius * (0.55 + 0.3 * alpha), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private renderBossProcedural(ctx: CanvasRenderingContext2D, e: Enemy, isFlashing: boolean): void {
+    const isMainBoss = e.type === 'BOSS';
+    const r = e.radius;
+    const phase = e.phase ?? 1;
+    const isLow = this.effectiveQuality === 'low';
+    const accent = isMainBoss && phase >= 2 ? PALETTE.coralBright : PALETTE.brass;
+    const trim = isMainBoss ? PALETTE.coralBright : PALETTE.coral;
+
+    // 1. Windup telegraphs in world space
+    if (e.aiState === 'WINDUP') {
+      const pulse = 0.5 + 0.5 * Math.sin(this.ambientTime * 34);
+      if (isMainBoss) {
+        const atk = this.getBossAttackKind(phase, e.patternIndex ?? 0);
+        if (atk === 2) {
+          // Dash lunge telegraph line
+          ctx.save();
+          ctx.rotate(e.targetAngle);
+          ctx.strokeStyle = `rgba(255, 123, 102, ${(0.55 + 0.4 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([10, 7]);
+          ctx.beginPath();
+          ctx.moveTo(r, 0);
+          ctx.lineTo(420, 0);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        } else if (atk === 1) {
+          // 12-shot ring telegraph aura
+          ctx.strokeStyle = `rgba(255, 123, 102, ${(0.45 + 0.45 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(0, 0, r + 18 + pulse * 6, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          // Fan / heavy orb converging reticle
+          ctx.save();
+          ctx.rotate(e.targetAngle);
+          ctx.strokeStyle = `rgba(232, 184, 75, ${(0.5 + 0.45 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, r + 14, -0.58, 0.58);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else {
+        const pat = (e.patternIndex ?? 0) % 2;
+        ctx.save();
+        ctx.rotate(e.targetAngle);
+        ctx.strokeStyle = `rgba(255, 123, 102, ${(0.5 + 0.45 * pulse).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        if (pat === 0) {
+          ctx.beginPath();
+          ctx.arc(0, 0, r + 12, -0.46, 0.46);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(r * 0.9, 0, 8 + pulse * 4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // 2. Soft reactor glow (skipped on low quality, no 'lighter' on low)
+    if (!isLow) {
+      ctx.save();
+      if (this.effectiveQuality === 'high') {
+        ctx.globalCompositeOperation = 'lighter';
+        const glowR = r * 1.45;
+        const glow = this.getGlowSprite(trim, glowR);
+        ctx.globalAlpha = isMainBoss ? 0.42 : 0.3;
+        ctx.drawImage(glow, -glowR, -glowR, glowR * 2, glowR * 2);
+      } else {
+        ctx.fillStyle = isMainBoss ? 'rgba(255, 123, 102, 0.14)' : 'rgba(232, 184, 75, 0.12)';
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.25, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 3. Outer rotating astrolabe meridian rings
+    ctx.save();
+    ctx.rotate(e.spin * 0.65);
+    ctx.strokeStyle = isFlashing ? PALETTE.ivory : accent;
+    ctx.lineWidth = isMainBoss ? 2.2 : 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.96, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const tickCount = isMainBoss ? 8 : 6;
+    for (let t = 0; t < tickCount; t++) {
+      const a = (t * Math.PI * 2) / tickCount;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r * 0.78, Math.sin(a) * r * 0.78);
+      ctx.lineTo(Math.cos(a) * r * 1.08, Math.sin(a) * r * 1.08);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (isMainBoss) {
+      ctx.save();
+      ctx.rotate(-e.spin * 0.9);
+      ctx.strokeStyle = isFlashing ? PALETTE.ivory : 'rgba(255, 123, 102, 0.78)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.74, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // 4. Main Dreadnought Hull oriented toward e.angle
+    ctx.save();
+    ctx.rotate(e.angle);
+
+    const sides = isMainBoss ? 6 : 5;
+    ctx.fillStyle = isFlashing ? PALETTE.ivory : '#172235';
+    ctx.strokeStyle = isFlashing ? PALETTE.ivory : accent;
+    ctx.lineWidth = isMainBoss ? 2.4 : 2.0;
+    ctx.beginPath();
+    for (let s = 0; s < sides; s++) {
+      const a = (s * Math.PI * 2) / sides;
+      const rad = s === 0 ? r * 0.88 : r * 0.72;
+      const vx = Math.cos(a) * rad;
+      const vy = Math.sin(a) * rad;
+      if (s === 0) ctx.moveTo(vx, vy);
+      else ctx.lineTo(vx, vy);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Forward cannon prongs
+    ctx.fillStyle = isFlashing ? PALETTE.ivory : trim;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.96, 0);
+    ctx.lineTo(r * 0.45, -r * 0.22);
+    ctx.lineTo(r * 0.58, 0);
+    ctx.lineTo(r * 0.45, r * 0.22);
+    ctx.closePath();
+    ctx.fill();
+
+    // Side wing fins for Boss
+    if (isMainBoss) {
+      ctx.strokeStyle = isFlashing ? PALETTE.ivory : PALETTE.brass;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.15, -r * 0.62);
+      ctx.lineTo(-r * 0.55, -r * 0.92);
+      ctx.lineTo(-r * 0.35, -r * 0.48);
+      ctx.moveTo(r * 0.15, r * 0.62);
+      ctx.lineTo(-r * 0.55, r * 0.92);
+      ctx.lineTo(-r * 0.35, r * 0.48);
+      ctx.stroke();
+    }
+
+    // Glowing Reactor Core
+    const corePulse = 1 + 0.12 * Math.sin(this.ambientTime * (phase >= 3 ? 16 : 8));
+    ctx.fillStyle = isFlashing ? PALETTE.ivory : trim;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.26 * corePulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE.ivory;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.12 * corePulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
   private renderEnemies(ctx: CanvasRenderingContext2D): void {
     for (const e of this.enemies) {
       ctx.save();
       ctx.translate(e.x, e.y);
+
+      const isFlashing = e.hitFlash > 0;
+      const shake = e.aiState === 'WINDUP' ? (Math.random() - 0.5) * 3.5 : 0;
+      ctx.translate(shake, shake);
+
+      if (e.type === 'MINI_BOSS' || e.type === 'BOSS') {
+        this.renderBossProcedural(ctx, e, isFlashing);
+        ctx.restore();
+        continue;
+      }
 
       // Telegraph line for STRIKER windup
       if (e.type === 'STRIKER' && e.aiState === 'WINDUP') {
@@ -4867,10 +6506,6 @@ export class SolarisEngine {
         ctx.arc(0, 0, e.radius + 10 - chargeRatio * 6, 0, Math.PI * 2);
         ctx.stroke();
       }
-
-      const isFlashing = e.hitFlash > 0;
-      const shake = e.aiState === 'WINDUP' ? (Math.random() - 0.5) * 3.5 : 0;
-      ctx.translate(shake, shake);
 
       const spriteKey: keyof typeof SPRITE_URLS =
         e.type === 'MINI_SCOUT' ? 'SCOUT' : e.type;
@@ -5042,7 +6677,48 @@ export class SolarisEngine {
   }
 
   private renderBullets(ctx: CanvasRenderingContext2D): void {
-    for (const b of this.bullets) {
+    // Pass 1: Batched glow halos for large enemy bullets (single 'lighter' state switch on high)
+    if (this.effectiveQuality !== 'low') {
+      let batchOpen = false;
+      const isHigh = this.effectiveQuality === 'high';
+      for (let i = 0; i < this.bullets.length; i++) {
+        const b = this.bullets[i];
+        if (b.fromPlayer || b.radius < 10) continue;
+        if (!batchOpen) {
+          ctx.save();
+          if (isHigh) {
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.globalAlpha = 0.58;
+          } else {
+            ctx.fillStyle = 'rgba(255, 123, 102, 0.24)';
+          }
+          batchOpen = true;
+        }
+        const pulse = 1 + Math.sin(this.ambientTime * 11 + b.x * 0.04) * 0.09;
+        const glowRadius = b.radius * 2 * pulse;
+        if (isHigh) {
+          const glowSprite = this.getGlowSprite(PALETTE.coralBright, glowRadius);
+          ctx.drawImage(
+            glowSprite,
+            b.x - glowRadius,
+            b.y - glowRadius,
+            glowRadius * 2,
+            glowRadius * 2
+          );
+        } else {
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, glowRadius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      if (batchOpen) {
+        ctx.restore();
+      }
+    }
+
+    // Pass 2: Bullet cores & outer pulsing telegraph rings
+    for (let i = 0; i < this.bullets.length; i++) {
+      const b = this.bullets[i];
       ctx.save();
       ctx.translate(b.x, b.y);
       if (b.fromPlayer) {
@@ -5058,24 +6734,6 @@ export class SolarisEngine {
         ctx.roundRect(-3, -1.2, 9, 2.4, 1.2);
         ctx.fill();
       } else {
-        if (b.radius >= 10 && this.effectiveQuality !== 'low') {
-          const pulse = 1 + Math.sin(this.ambientTime * 11 + b.x * 0.04) * 0.09;
-          const glowRadius = b.radius * 2 * pulse;
-          ctx.save();
-          if (this.effectiveQuality === 'high') {
-            ctx.globalCompositeOperation = 'lighter';
-            const glowSprite = this.getGlowSprite(PALETTE.coralBright, glowRadius);
-            ctx.globalAlpha = 0.58;
-            ctx.drawImage(glowSprite, -glowRadius, -glowRadius, glowRadius * 2, glowRadius * 2);
-          } else {
-            ctx.fillStyle = 'rgba(255, 123, 102, 0.24)';
-            ctx.beginPath();
-            ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          ctx.restore();
-        }
-
         ctx.fillStyle = b.color;
         ctx.beginPath();
         ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
@@ -5307,19 +6965,27 @@ export class SolarisEngine {
 
       // Proximity 0 (far) -> 1 (about to enter viewport)
       const proximity = Math.max(0, Math.min(1, 1 - offDist / 160));
-      const isStriker = e.type === 'STRIKER';
-      const isHeavy = e.type === 'BASTION';
+      const isBossEntity = e.type === 'BOSS' || e.type === 'MINI_BOSS';
+      const isStriker = e.type === 'STRIKER' || isBossEntity;
+      const isHeavy = e.type === 'BASTION' || isBossEntity;
       const pulseSpeed = isStriker ? 15 : 9 + proximity * 5;
       const pulse = 0.62 + 0.38 * Math.sin(this.ambientTime * pulseSpeed + e.id * 1.7);
 
-      const accent = isStriker
-        ? PALETTE.coralBright
-        : e.type === 'SPLITTER'
-          ? PALETTE.teal
-          : PALETTE.brass;
+      const accent =
+        e.type === 'BOSS'
+          ? PALETTE.coralBright
+          : e.type === 'MINI_BOSS'
+            ? PALETTE.brass
+            : e.type === 'STRIKER'
+              ? PALETTE.coralBright
+              : e.type === 'SPLITTER'
+                ? PALETTE.teal
+                : PALETTE.brass;
       const glowAlpha = (isStriker ? 0.22 + proximity * 0.28 : 0.2 + proximity * 0.24) * pulse;
 
-      const scale = (isHeavy ? 1.18 : 0.92) + proximity * 0.28;
+      const scale =
+        (e.type === 'BOSS' ? 1.45 : e.type === 'MINI_BOSS' ? 1.28 : isHeavy ? 1.18 : 0.92) +
+        proximity * 0.28;
       const alpha = (0.48 + proximity * 0.5) * pulse;
 
       ctx.save();
@@ -5533,7 +7199,10 @@ export class SolarisEngine {
       this.mobileControls.fixedSticks && (this.touchMode || this.isTouchDevice);
 
     const drawStick = (
-      stick: { originX: number; originY: number; currX: number; currY: number },
+      originX: number,
+      originY: number,
+      currX: number,
+      currY: number,
       accentColor: string
     ) => {
       ctx.save();
@@ -5542,40 +7211,70 @@ export class SolarisEngine {
       ctx.fillStyle = 'rgba(11, 19, 32, 0.35)';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(stick.originX, stick.originY, maxR, 0, Math.PI * 2);
+      ctx.arc(originX, originY, maxR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
       ctx.strokeStyle = 'rgba(244, 239, 230, 0.14)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(stick.originX, stick.originY, maxR * 0.48, 0, Math.PI * 2);
+      ctx.arc(originX, originY, maxR * 0.48, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.fillStyle = accentColor;
       ctx.strokeStyle = PALETTE.ivory;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(stick.currX, stick.currY, knobR, 0, Math.PI * 2);
+      ctx.arc(currX, currY, knobR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.restore();
     };
 
     if (this.moveTouch) {
-      drawStick(this.moveTouch, 'rgba(232, 184, 75, 0.72)');
+      drawStick(
+        this.moveTouch.originX,
+        this.moveTouch.originY,
+        this.moveTouch.currX,
+        this.moveTouch.currY,
+        'rgba(232, 184, 75, 0.72)'
+      );
     } else if (showFixedIdle) {
       const ox = this.mobileControls.movePos.x * this.width;
       const oy = this.mobileControls.movePos.y * this.height;
-      drawStick({ originX: ox, originY: oy, currX: ox, currY: oy }, 'rgba(232, 184, 75, 0.42)');
+      drawStick(ox, oy, ox, oy, 'rgba(232, 184, 75, 0.42)');
     }
 
     if (this.aimTouch) {
-      drawStick(this.aimTouch, 'rgba(232, 93, 74, 0.78)');
+      drawStick(
+        this.aimTouch.originX,
+        this.aimTouch.originY,
+        this.aimTouch.currX,
+        this.aimTouch.currY,
+        'rgba(232, 93, 74, 0.78)'
+      );
     } else if (showFixedIdle) {
       const ox = this.mobileControls.aimPos.x * this.width;
       const oy = this.mobileControls.aimPos.y * this.height;
-      drawStick({ originX: ox, originY: oy, currX: ox, currY: oy }, 'rgba(232, 93, 74, 0.46)');
+      drawStick(ox, oy, ox, oy, 'rgba(232, 93, 74, 0.46)');
+    }
+  }
+
+  private clearCutsceneTrail(): void {
+    this.cutsceneTrailHead = 0;
+    this.cutsceneTrailCount = 0;
+  }
+
+  private pushCutsceneTrail(x: number, y: number): void {
+    if (this.cutsceneTrailCount < CUTSCENE_TRAIL_MAX) {
+      const idx = (this.cutsceneTrailHead + this.cutsceneTrailCount) % CUTSCENE_TRAIL_MAX;
+      this.cutsceneTrail[idx].x = x;
+      this.cutsceneTrail[idx].y = y;
+      this.cutsceneTrailCount++;
+    } else {
+      this.cutsceneTrail[this.cutsceneTrailHead].x = x;
+      this.cutsceneTrail[this.cutsceneTrailHead].y = y;
+      this.cutsceneTrailHead = (this.cutsceneTrailHead + 1) % CUTSCENE_TRAIL_MAX;
     }
   }
 
@@ -5587,7 +7286,7 @@ export class SolarisEngine {
 
     this.cutsceneFlash = Math.max(0, this.cutsceneFlash - dt * 2.0);
 
-    // Act 1: Orbit around left flank to rear + Hyper-warp launch (0.00s -> 3.35s)
+    // Act 1: Hyperspace warp launch (0.00s -> 3.35s)
     if (t < 3.35) {
       const warpSpeedMult = t < 1.75 ? 1.0 + (t / 1.75) * 0.65 : 3.85;
       for (const ws of this.warpStreaks) {
@@ -5602,10 +7301,7 @@ export class SolarisEngine {
       if (this.cutsceneTrailTimer >= 0.015) {
         this.cutsceneTrailTimer = 0;
         const motion = this.getAct1ShipMotion(t, w, h);
-        this.cutsceneTrail.push({ x: motion.shipDrawX, y: motion.shipDrawY });
-        if (this.cutsceneTrail.length > 18) {
-          this.cutsceneTrail.shift();
-        }
+        this.pushCutsceneTrail(motion.shipDrawX, motion.shipDrawY);
       }
 
       if (t >= 1.75 && !this.cutsceneFlags.launched) {
@@ -5620,16 +7316,14 @@ export class SolarisEngine {
     // Act 2: Rift exit into combat zone + squadron approach + slow-motion explosions (3.35s -> 6.35s)
     if (!this.cutsceneFlags.riftEntered) {
       this.cutsceneFlags.riftEntered = true;
-      this.cutsceneTrail = [];
+      this.clearCutsceneTrail();
       this.cutsceneFlash = 0.95;
       this.shakeIntensity = 10.5;
       this.audio.playCutsceneRiftExit();
       for (let i = 0; i < PARTICLE_POOL_SIZE; i++) this.particles[i].active = false;
       for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) this.shockwaves[i].active = false;
-      const rx = w * 0.19;
-      const ry = h * 0.76;
-      this.spawnShockwave(rx, ry, Math.min(w, h) * 0.34, '#E888FF', 3.0, 0.65, true);
-      this.spawnShockwave(rx, ry, Math.min(w, h) * 0.22, PALETTE.brass, 2.2, 0.48, false);
+      this.spawnShockwave(w * 0.19, h * 0.76, Math.min(w, h) * 0.34, '#E888FF', 3.0, 0.65, true);
+      this.spawnShockwave(w * 0.19, h * 0.76, Math.min(w, h) * 0.22, PALETTE.brass, 2.2, 0.48, false);
     }
 
     // Smooth slow-motion envelope during squadron engagement (4.50s -> 5.95s)
@@ -5649,14 +7343,13 @@ export class SolarisEngine {
 
     const effDt = dt * this.cutsceneTimeScale;
 
-    // Player arrival flight path from hyperspace rift across arena to exact center at (-Math.PI / 2)
     const pose = this.getAct2ShipPose(t, w, h);
     this.player.x = pose.x;
     this.player.y = pose.y;
     this.player.angle = pose.angle;
 
-    // Continuous subtle thruster particle wake along the entire Act 2 flight trajectory
-    if (t < 6.26) {
+    // Thruster particle wake in Act 2 (skipped in 'low' quality)
+    if (t < 6.26 && this.effectiveQuality !== 'low') {
       const spawnChance = (t < 5.05 ? 0.9 : 0.58) * Math.max(0.32, this.cutsceneTimeScale);
       if (Math.random() < spawnChance) {
         const backA = this.player.angle + Math.PI + (Math.random() - 0.5) * 0.36;
@@ -5800,6 +7493,7 @@ export class SolarisEngine {
     projU: number;
     shipDrawX: number;
     shipDrawY: number;
+    startScale: number;
     shipScale: number;
   } {
     const minDim = Math.min(w, h);
@@ -5882,6 +7576,7 @@ export class SolarisEngine {
       projU,
       shipDrawX,
       shipDrawY,
+      startScale,
       shipScale,
     };
   }
@@ -5889,7 +7584,8 @@ export class SolarisEngine {
   private getAct2ShipPose(
     t: number,
     w: number,
-    h: number
+    h: number,
+    out: { x: number; y: number; angle: number } = this.act2PoseScratch
   ): { x: number; y: number; angle: number } {
     const p0x = w * 0.16;
     const p0y = h * 0.79;
@@ -5908,7 +7604,10 @@ export class SolarisEngine {
       const y = inv * inv * p0y + 2 * inv * s * p1y + s * s * p2y;
       const dx = 2 * inv * (p1x - p0x) + 2 * s * (p2x - p1x);
       const dy = 2 * inv * (p1y - p0y) + 2 * s * (p2y - p1y);
-      return { x, y, angle: Math.atan2(dy, dx) };
+      out.x = x;
+      out.y = y;
+      out.angle = Math.atan2(dy, dx);
+      return out;
     }
 
     const u = Math.min(1, Math.max(0, (t - 5.05) / 1.3));
@@ -5922,7 +7621,245 @@ export class SolarisEngine {
     const y = inv * inv * p2y + 2 * inv * ease * c2y + ease * ease * f2y;
     const angBlend = u * u * (3 - 2 * u);
     const angle = endAngleA + (-Math.PI / 2 - endAngleA) * angBlend;
-    return { x, y, angle };
+    out.x = x;
+    out.y = y;
+    out.angle = angle;
+    return out;
+  }
+
+  private renderCutsceneTrail(
+    ctx: CanvasRenderingContext2D,
+    headX: number,
+    headY: number,
+    scaleFactor: number,
+    alphaFade: number
+  ): void {
+    if (this.cutsceneTrailCount <= 0 || alphaFade <= 0.02) return;
+    const totalPts = this.cutsceneTrailCount + 1;
+    if (totalPts < 2) return;
+    ctx.save();
+    if (this.effectiveQuality !== 'low') {
+      ctx.globalCompositeOperation = 'lighter';
+    }
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 1; i < totalPts; i++) {
+      const prev =
+        this.cutsceneTrail[(this.cutsceneTrailHead + i - 1) % CUTSCENE_TRAIL_MAX];
+      let currX = headX;
+      let currY = headY;
+      if (i < this.cutsceneTrailCount) {
+        const curr = this.cutsceneTrail[(this.cutsceneTrailHead + i) % CUTSCENE_TRAIL_MAX];
+        currX = curr.x;
+        currY = curr.y;
+      }
+      const segRatio = i / (totalPts - 1);
+      if (this.effectiveQuality !== 'low') {
+        const magAlpha = segRatio * segRatio * 0.42 * alphaFade;
+        if (magAlpha > 0.01) {
+          ctx.strokeStyle = `rgba(232, 136, 255, ${magAlpha.toFixed(3)})`;
+          ctx.lineWidth = Math.max(1.1, (1.4 + segRatio * 10) * scaleFactor);
+          ctx.beginPath();
+          ctx.moveTo(prev.x, prev.y);
+          ctx.lineTo(currX, currY);
+          ctx.stroke();
+        }
+      }
+      const brassAlpha = segRatio * segRatio * segRatio * 0.78 * alphaFade;
+      if (brassAlpha > 0.01) {
+        ctx.strokeStyle = `rgba(232, 184, 75, ${brassAlpha.toFixed(3)})`;
+        ctx.lineWidth = Math.max(0.8, (0.7 + segRatio * 4.6) * scaleFactor);
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(currX, currY);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawCutsceneAct1Nozzles(
+    ctx: CanvasRenderingContext2D,
+    key: Act1ShipViewKey,
+    ox: number,
+    oy: number,
+    drawW: number,
+    drawH: number,
+    viewAlpha: number,
+    engineHeat: number
+  ): void {
+    const spec = CUTSCENE_ACT1_NOZZLES[key];
+    const heatNorm = Math.min(1.5, Math.max(0.25, engineHeat * 0.65));
+    const points = spec.points;
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      const pulse = 0.85 + 0.15 * Math.sin(this.ambientTime * 42 + i * 1.15);
+      const baseR = Math.max(2.0, p.r * drawW * (0.72 + 0.42 * heatNorm) * pulse);
+      const nx = ox + p.x * drawW;
+      const ny = oy + p.y * drawH;
+      const glowAmt = Math.min(1, viewAlpha * (0.45 + 0.35 * heatNorm) * pulse);
+
+      const coralGlow = this.getGlowSprite(PALETTE.coralBright, baseR * 1.45);
+      ctx.globalAlpha = glowAmt * 0.56;
+      ctx.drawImage(coralGlow, nx - baseR * 1.45, ny - baseR * 1.45, baseR * 2.9, baseR * 2.9);
+
+      const brassGlow = this.getGlowSprite(PALETTE.brass, baseR);
+      ctx.globalAlpha = glowAmt * 0.82;
+      ctx.drawImage(brassGlow, nx - baseR, ny - baseR, baseR * 2, baseR * 2);
+
+      if (heatNorm > 0.65) {
+        const coreGlow = this.getGlowSprite('#FFFDF7', baseR * 0.42);
+        ctx.globalAlpha = glowAmt * 0.68;
+        ctx.drawImage(coreGlow, nx - baseR * 0.42, ny - baseR * 0.42, baseR * 0.84, baseR * 0.84);
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  private drawCutsceneAct1View(
+    ctx: CanvasRenderingContext2D,
+    key: Act1ShipViewKey,
+    shipLen: number,
+    viewAlpha: number,
+    engineHeat: number
+  ): void {
+    if (viewAlpha <= 0.005) return;
+    const view = this.cutsceneAct1Views[key];
+    if (!view) return;
+    const factor = CUTSCENE_ACT1_SCALE_FACTORS[key];
+    const scale = shipLen / 767 / factor;
+    const drawW = view.w * scale;
+    const drawH = view.h * scale;
+    const ox = -drawW * 0.5;
+    const oy = -drawH * 0.5;
+    const showGlow = this.effectiveQuality !== 'low' && engineHeat > 0.05;
+    const behindHull = CUTSCENE_ACT1_NOZZLES[key].behindHull;
+
+    if (showGlow && behindHull) {
+      this.drawCutsceneAct1Nozzles(ctx, key, ox, oy, drawW, drawH, viewAlpha, engineHeat);
+    }
+
+    ctx.globalAlpha = viewAlpha;
+    ctx.drawImage(view.source, ox, oy, drawW, drawH);
+
+    if (showGlow && !behindHull) {
+      this.drawCutsceneAct1Nozzles(ctx, key, ox, oy, drawW, drawH, viewAlpha, engineHeat);
+    }
+  }
+
+  private drawCutsceneShipByYaw(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    yaw: number,
+    shipLen: number,
+    alpha: number,
+    engineHeat: number,
+    bank: number
+  ): void {
+    if (!this.cutsceneAct1Ready || alpha <= 0.005 || shipLen <= 0.5) return;
+
+    // Map yaw (-1.05 -> -1.57 -> -2.35 -> -3.14) to adjacent keyframes without allocations
+    let prevKey: Act1ShipViewKey = 'front34';
+    let nextKey: Act1ShipViewKey = 'front34';
+    let k = 0;
+
+    if (yaw >= -1.05) {
+      prevKey = 'front34';
+      nextKey = 'front34';
+      k = 0;
+    } else if (yaw >= -1.57) {
+      prevKey = 'front34';
+      nextKey = 'side';
+      k = (-1.05 - yaw) / 0.52;
+    } else if (yaw >= -2.35) {
+      prevKey = 'side';
+      nextKey = 'rear34';
+      k = (-1.57 - yaw) / 0.78;
+    } else if (yaw >= -3.14) {
+      prevKey = 'rear34';
+      nextKey = 'rear';
+      k = (-2.35 - yaw) / 0.79;
+    } else {
+      prevKey = 'rear';
+      nextKey = 'rear';
+      k = 1;
+    }
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(bank);
+
+    if (this.effectiveQuality === 'low') {
+      const nearestKey = k < 0.5 ? prevKey : nextKey;
+      this.drawCutsceneAct1View(ctx, nearestKey, shipLen, alpha, engineHeat);
+    } else if (k <= 0.001 || prevKey === nextKey) {
+      this.drawCutsceneAct1View(ctx, prevKey, shipLen, alpha, engineHeat);
+    } else if (k >= 0.999) {
+      this.drawCutsceneAct1View(ctx, nextKey, shipLen, alpha, engineHeat);
+    } else {
+      this.drawCutsceneAct1View(ctx, prevKey, shipLen, alpha * (1 - k), engineHeat);
+      this.drawCutsceneAct1View(ctx, nextKey, shipLen, alpha * k, engineHeat);
+    }
+
+    ctx.restore();
+  }
+
+  private drawCutsceneTopShip(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    shipAngle: number,
+    shipLen: number,
+    alpha: number,
+    glowIntensity: number
+  ): void {
+    const img = this.cutsceneTopImage;
+    if (!img || alpha <= 0.005 || shipLen <= 0.5) return;
+    const natW = img.naturalWidth || 818;
+    const natH = img.naturalHeight || 767;
+    const drawH = shipLen;
+    const drawW = shipLen * (natW / natH);
+    const ox = -drawW * 0.5;
+    const oy = -drawH * 0.5;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(shipAngle + Math.PI / 2);
+
+    // Thruster engine glows at the 5 rear nozzles (2 wings, 3 middle) using cached getGlowSprite
+    if (this.effectiveQuality !== 'low' && glowIntensity > 0.05) {
+      ctx.globalCompositeOperation = 'lighter';
+      const heatNorm = Math.min(1.5, Math.max(0.25, glowIntensity * 0.65));
+      for (let i = 0; i < CUTSCENE_TOP_NOZZLES.length; i++) {
+        const n = CUTSCENE_TOP_NOZZLES[i];
+        const pulse = 0.85 + 0.15 * Math.sin(this.ambientTime * 42 + i * 1.15);
+        const baseR = Math.max(2.5, n.r * drawW * (0.72 + 0.42 * heatNorm) * pulse);
+        const nx = ox + n.x * drawW;
+        const ny = oy + n.y * drawH;
+        const glowAmt = Math.min(1, alpha * (0.45 + 0.35 * heatNorm) * pulse);
+
+        const coralGlow = this.getGlowSprite(PALETTE.coralBright, baseR * 1.45);
+        ctx.globalAlpha = glowAmt * 0.56;
+        ctx.drawImage(coralGlow, nx - baseR * 1.45, ny - baseR * 1.45, baseR * 2.9, baseR * 2.9);
+
+        const brassGlow = this.getGlowSprite(PALETTE.brass, baseR);
+        ctx.globalAlpha = glowAmt * 0.82;
+        ctx.drawImage(brassGlow, nx - baseR, ny - baseR, baseR * 2, baseR * 2);
+
+        if (heatNorm > 0.65) {
+          const coreGlow = this.getGlowSprite('#FFFDF7', baseR * 0.42);
+          ctx.globalAlpha = glowAmt * 0.68;
+          ctx.drawImage(coreGlow, nx - baseR * 0.42, ny - baseR * 0.42, baseR * 0.84, baseR * 0.84);
+        }
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(img, ox, oy, drawW, drawH);
+    ctx.restore();
   }
 
   private renderIntroCutscene(ctx: CanvasRenderingContext2D, w: number, h: number): void {
@@ -5931,14 +7868,10 @@ export class SolarisEngine {
     const maxRadius = Math.hypot(w, h) * 1.15;
 
     if (t < 3.35) {
-      // ACT 1: Orbit around LEFT flank to rear + Hyper-warp launch leaving camera behind
+      // ACT 1: Hyperspace warp tunnel & departure
       const m = this.getAct1ShipMotion(t, w, h);
       const {
-        frontPair,
-        shipH0,
         shipW0,
-        cx0,
-        cy0,
         baseFuselageAngle,
         axisCos0,
         axisSin0,
@@ -5957,16 +7890,15 @@ export class SolarisEngine {
         projU,
         shipDrawX,
         shipDrawY,
+        startScale,
         shipScale,
       } = m;
 
-      // Camera zoom: subtle push-in during left-flank orbit without clipping wings on narrow screens
       const camZoom =
         t < 1.75
           ? 1 + orbit * 0.12
           : 1.12 - Math.min(1, (t - 1.75) / 0.75) * 0.12;
 
-      // Vanishing point sweeps from lower-left ahead of nose to dead-center ahead of ship
       const vpDist = vpDist0 * (1 - orbit) + minDim * 0.06 * orbit;
       const fullTunnelLen = vpDist + maxRadius * 1.15;
 
@@ -5975,120 +7907,100 @@ export class SolarisEngine {
       const crimsonPhase = 0.5 + 0.5 * Math.sin(hueCycle + 2.1);
       const goldPhase = 0.5 + 0.5 * Math.sin(hueCycle + 4.2);
 
-      // Apply camera zoom centered on screen/target
       ctx.save();
       ctx.translate(w * 0.5, h * 0.5);
       ctx.scale(camZoom, camZoom);
       ctx.translate(-w * 0.5, -h * 0.5);
 
-      // 1. Cosmic warp base wash
+      // 1. Cosmic warp base wash (zero per-frame gradients: cached glow blooms over deep indigo)
       const glowOriginX =
         (nose0X - axisCos0 * (minDim * 0.35)) * (1 - orbit) + targetVpX * orbit;
       const glowOriginY =
         (nose0Y - axisSin0 * (minDim * 0.35)) * (1 - orbit) + targetVpY * orbit;
-      const baseGrad = ctx.createRadialGradient(
-        glowOriginX,
-        glowOriginY,
-        12,
-        glowOriginX,
-        glowOriginY,
-        maxRadius * 1.25
-      );
-      baseGrad.addColorStop(0, '#FFFDF7');
-      baseGrad.addColorStop(
-        0.11,
-        `rgba(${Math.round(230 + 25 * goldPhase)}, ${Math.round(145 + 65 * goldPhase)}, ${Math.round(220 - 60 * crimsonPhase)}, 0.88)`
-      );
-      baseGrad.addColorStop(
-        0.34,
-        `rgba(${Math.round(138 + 68 * crimsonPhase)}, ${Math.round(38 + 42 * goldPhase)}, ${Math.round(145 + 65 * magentaPhase)}, 0.74)`
-      );
-      baseGrad.addColorStop(
-        0.68,
-        `rgba(${Math.round(36 + 52 * crimsonPhase)}, ${Math.round(20 + 24 * magentaPhase)}, ${Math.round(68 + 42 * magentaPhase)}, 0.92)`
-      );
-      baseGrad.addColorStop(1, '#090D1A');
-      ctx.fillStyle = baseGrad;
+      ctx.fillStyle = '#090D1A';
       ctx.fillRect(-w * 0.25, -h * 0.25, w * 1.5, h * 1.5);
 
-      // 2. Volumetric nebula light curtains expanding from side-cone into full 360° cylindrical tunnel
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      if (this.effectiveQuality !== 'low') {
+        ctx.globalCompositeOperation = 'lighter';
+      }
+      const washOuterR = maxRadius * 0.85;
+      const magWash = this.getGlowSprite('#8A2691', washOuterR);
+      ctx.globalAlpha = 0.55 + 0.25 * magentaPhase;
+      ctx.drawImage(magWash, glowOriginX - washOuterR, glowOriginY - washOuterR, washOuterR * 2, washOuterR * 2);
+
+      const crimR = maxRadius * 0.56;
+      const crimWash = this.getGlowSprite('#C83C5C', crimR);
+      ctx.globalAlpha = 0.35 + 0.25 * crimsonPhase;
+      ctx.drawImage(crimWash, glowOriginX - crimR, glowOriginY - crimR, crimR * 2, crimR * 2);
+
+      const goldR = maxRadius * 0.34;
+      const goldWash = this.getGlowSprite('#E8B84B', goldR);
+      ctx.globalAlpha = 0.42 + 0.28 * goldPhase;
+      ctx.drawImage(goldWash, glowOriginX - goldR, glowOriginY - goldR, goldR * 2, goldR * 2);
+      ctx.restore();
+
+      // 2. Volumetric nebula light curtains using pre-baked beam sprites (zero per-frame gradients)
+      ctx.save();
+      if (this.effectiveQuality !== 'low') {
+        ctx.globalCompositeOperation = 'lighter';
+      }
       ctx.translate(vpX, vpY);
+      const beamSprites = this.ensureCutsceneBeamSprites();
       const beamCount =
         this.effectiveQuality === 'low' ? 10 : this.effectiveQuality === 'medium' ? 18 : 28;
       const coneSpan = 0.32 + (Math.PI - 0.32) * orbit;
+      const timePaletteShift = Math.floor(this.ambientTime * 0.25);
       for (let i = 0; i < beamCount; i++) {
         const normalized = coneSpan >= Math.PI * 0.95 ? (i / beamCount) * 2 - 1 : (i / (beamCount - 1)) * 2 - 1;
         const sway = Math.sin(this.ambientTime * (0.65 + (i % 5) * 0.1) + i * 1.7) * 0.022;
         const angle = baseFuselageAngle * (1 - orbit) + normalized * coneSpan + sway;
         const halfSpread = 0.024 + (i % 4) * 0.012;
         const beamLen = fullTunnelLen * (0.9 + 0.14 * Math.sin(this.ambientTime + i * 2.1));
-
-        const paletteIdx = (i + Math.floor(this.ambientTime * 0.25)) % 5;
-        let rgb = '216, 110, 245';
-        if (paletteIdx === 1) rgb = '240, 82, 118';
-        else if (paletteIdx === 2) rgb = '246, 198, 96';
-        else if (paletteIdx === 3) rgb = '104, 214, 220';
-        else if (paletteIdx === 4) rgb = '244, 232, 255';
-
+        const beamHalfH = beamLen * Math.tan(halfSpread);
+        const paletteIdx = (i + timePaletteShift) % 5;
         const peakAlpha = (0.11 + (i % 3) * 0.04) * (1 + launchRaw * 0.35);
-        const gx = Math.cos(angle) * beamLen;
-        const gy = Math.sin(angle) * beamLen;
-        const beamGrad = ctx.createLinearGradient(0, 0, gx, gy);
-        beamGrad.addColorStop(0, `rgba(255, 252, 245, ${Math.min(0.45, peakAlpha * 1.3).toFixed(3)})`);
-        beamGrad.addColorStop(0.45, `rgba(${rgb}, ${Math.min(0.4, peakAlpha).toFixed(3)})`);
-        beamGrad.addColorStop(1, `rgba(${rgb}, 0)`);
-        ctx.fillStyle = beamGrad;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(Math.cos(angle - halfSpread) * beamLen, Math.sin(angle - halfSpread) * beamLen);
-        ctx.lineTo(Math.cos(angle + halfSpread) * beamLen, Math.sin(angle + halfSpread) * beamLen);
-        ctx.closePath();
-        ctx.fill();
+
+        ctx.save();
+        ctx.rotate(angle);
+        ctx.globalAlpha = Math.min(1, peakAlpha * 3.1);
+        ctx.drawImage(beamSprites[paletteIdx], 0, -beamHalfH, beamLen, beamHalfH * 2);
+        ctx.restore();
       }
 
-      // 3. Expanding volumetric nebula rings sweeping past camera
+      // 3. Expanding volumetric nebula rings using pre-baked ring sprites
+      const ringSprites = this.ensureCutsceneRingSprites();
       const cloudWaves =
         this.effectiveQuality === 'low' ? 2 : this.effectiveQuality === 'medium' ? 4 : 6;
       for (let i = 0; i < cloudWaves; i++) {
         const speed = t < 1.75 ? 0.48 : 1.05;
         const progress = (t * speed + i / cloudWaves) % 1;
         const rOuter = vpDist * 0.4 + Math.pow(progress, 1.3) * fullTunnelLen * 0.92;
-        const rInner = rOuter * 0.72;
         const alpha = Math.min(1, progress * 3.5) * Math.min(1, (1 - progress) * 2.2) * 0.24;
         if (alpha <= 0.006) continue;
-        const waveRgb =
-          i % 3 === 0 ? '210, 96, 245' : i % 3 === 1 ? '245, 185, 92' : '235, 78, 112';
-        const cloudGrad = ctx.createRadialGradient(0, 0, rInner, 0, 0, rOuter);
-        cloudGrad.addColorStop(0, `rgba(${waveRgb}, 0)`);
-        cloudGrad.addColorStop(0.55, `rgba(${waveRgb}, ${alpha.toFixed(3)})`);
-        cloudGrad.addColorStop(1, `rgba(${waveRgb}, 0)`);
-        ctx.fillStyle = cloudGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.globalAlpha = Math.min(1, alpha / 0.24);
+        ctx.drawImage(ringSprites[i % 3], -rOuter, -rOuter, rOuter * 2, rOuter * 2);
       }
       ctx.restore();
 
-      // 4. Warp core glow at tunnel mouth
+      // 4. Warp core glow at tunnel mouth (cached glow sprite)
       if (this.effectiveQuality !== 'low') {
         ctx.save();
         const coreR = minDim * (0.48 - orbit * 0.14 + launchRaw * 0.18);
         if (this.effectiveQuality === 'high') {
           ctx.globalCompositeOperation = 'lighter';
-          const coreGrad = ctx.createRadialGradient(glowOriginX, glowOriginY, 0, glowOriginX, glowOriginY, coreR);
-          coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
-          coreGrad.addColorStop(0.24, 'rgba(255, 248, 232, 0.78)');
-          coreGrad.addColorStop(0.54, 'rgba(246, 178, 255, 0.36)');
-          coreGrad.addColorStop(1, 'rgba(232, 184, 75, 0)');
-          ctx.fillStyle = coreGrad;
+          const pinkCore = this.getGlowSprite('#F6B2FF', coreR);
+          ctx.globalAlpha = 0.65;
+          ctx.drawImage(pinkCore, glowOriginX - coreR, glowOriginY - coreR, coreR * 2, coreR * 2);
+          const whiteCore = this.getGlowSprite('#FFFFFF', coreR * 0.55);
+          ctx.globalAlpha = 0.9;
+          ctx.drawImage(whiteCore, glowOriginX - coreR * 0.55, glowOriginY - coreR * 0.55, coreR * 1.1, coreR * 1.1);
         } else {
           ctx.fillStyle = 'rgba(255, 242, 224, 0.28)';
+          ctx.beginPath();
+          ctx.arc(glowOriginX, glowOriginY, coreR, 0, Math.PI * 2);
+          ctx.fill();
         }
-        ctx.beginPath();
-        ctx.arc(glowOriginX, glowOriginY, coreR, 0, Math.PI * 2);
-        ctx.fill();
         ctx.restore();
       }
 
@@ -6140,85 +8052,42 @@ export class SolarisEngine {
         ctx.restore();
       }
 
-      // 6. Ship Orbit (Quadratic Bezier from title ship position) & Hyper-Warp Departure
+      // 6. Ship rendering along exact original Act 1 trajectory (4-view yaw sprites or 3D procedural fallback)
       const shipTargetX = w * 0.5;
       const shipTargetY = h * 0.54;
 
-      // Phase A: Crossfade title closeup cleanly over 0.28s anchored at (cx0, cy0)
-      if (frontPair && t < 0.28) {
-        const frontFade = Math.max(0, 1 - t / 0.28);
-        if (frontFade > 0.01) {
-          ctx.save();
-          ctx.globalAlpha = frontFade;
-          ctx.drawImage(frontPair.normal, cx0 - shipW0 / 2, cy0 - shipH0 / 2, shipW0, shipH0);
-          ctx.restore();
-        }
-      }
-
-      // Phase B: Full 3D-projected Solaris ship emerging seamlessly at (cx0, cy0), sweeping along Bezier & launching
-      const ship3DFade = t < 0.02 ? 0 : Math.min(1, (t - 0.02) / 0.26);
-      if (ship3DFade > 0.01 && launchRaw < 0.98) {
+      if (launchRaw < 0.98) {
         const yaw = -1.05 + (-Math.PI + 1.05) * Math.min(1, orbit * 1.03);
         const bankRoll = Math.sin(orbit * Math.PI) * 0.22 * (1 - launchRaw);
         const pitchRad = 0.42 * (1 - orbit) + 0.18 * orbit * (1 - launchRaw * 0.72);
         const engineHeat = t < 1.75 ? 0.65 + orbit * 0.85 : 2.6 - launchRaw * 0.8;
         const disappearAlpha = launchRaw > 0.72 ? Math.max(0, 1 - (launchRaw - 0.72) / 0.24) : 1;
 
-        // Luminous tapering brass & magenta ribbon trail across the last 18 positions
-        if (this.cutsceneTrail.length > 0 && disappearAlpha > 0.02) {
-          const pts = [...this.cutsceneTrail, { x: shipDrawX, y: shipDrawY }];
-          if (pts.length >= 2) {
-            const trailScaleFade = ship3DFade * disappearAlpha;
-            const depthThicknessFactor = 1 / Math.sqrt(depthZ);
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            for (let i = 1; i < pts.length; i++) {
-              const segRatio = i / (pts.length - 1);
-              const magAlpha = segRatio * segRatio * 0.48 * trailScaleFade;
-              if (magAlpha > 0.01) {
-                ctx.strokeStyle = `rgba(232, 136, 255, ${magAlpha.toFixed(3)})`;
-                ctx.lineWidth = Math.max(1.2, (1.4 + segRatio * 12) * depthThicknessFactor);
-                ctx.beginPath();
-                ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
-                ctx.lineTo(pts[i].x, pts[i].y);
-                ctx.stroke();
-              }
-              const brassAlpha = segRatio * segRatio * segRatio * 0.82 * trailScaleFade;
-              if (brassAlpha > 0.01) {
-                ctx.strokeStyle = `rgba(232, 184, 75, ${brassAlpha.toFixed(3)})`;
-                ctx.lineWidth = Math.max(0.8, (0.7 + segRatio * 5.2) * depthThicknessFactor);
-                ctx.beginPath();
-                ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
-                ctx.lineTo(pts[i].x, pts[i].y);
-                ctx.stroke();
-              }
-            }
-            ctx.restore();
-          }
-        }
+        this.renderCutsceneTrail(
+          ctx,
+          shipDrawX,
+          shipDrawY,
+          1 / Math.sqrt(depthZ),
+          disappearAlpha
+        );
 
-        // Twin ionized warp contrails stretching behind the departing ship toward camera
         if (t >= 1.75 && disappearAlpha > 0.02) {
           ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
+          if (this.effectiveQuality !== 'low') {
+            ctx.globalCompositeOperation = 'lighter';
+          }
           const trailStart = Math.max(0, projU - 0.42);
           const tx0 = orbitShipX + (vpX - orbitShipX) * trailStart;
           const ty0 = orbitShipY + (vpY - orbitShipY) * trailStart;
           const wingHalf = shipScale * 1.15;
           const trailAlpha = (1 - launchRaw * 0.65) * 0.72;
+          ctx.strokeStyle = `rgba(246, 211, 121, ${(trailAlpha * 0.75).toFixed(2)})`;
+          ctx.lineWidth = Math.max(1.2, 4.0 * (1 - launchRaw * 0.8));
           for (const side of [-1, 1]) {
             const x1 = tx0 + side * minDim * 0.14 * (1 - trailStart);
             const y1 = ty0 + minDim * 0.015;
             const x2 = shipDrawX + side * wingHalf;
             const y2 = shipDrawY + shipScale * 0.08;
-            const tGrad = ctx.createLinearGradient(x1, y1, x2, y2);
-            tGrad.addColorStop(0, 'rgba(232, 136, 255, 0)');
-            tGrad.addColorStop(0.55, `rgba(246, 211, 121, ${(trailAlpha * 0.65).toFixed(2)})`);
-            tGrad.addColorStop(1, `rgba(255, 255, 255, ${trailAlpha.toFixed(2)})`);
-            ctx.strokeStyle = tGrad;
-            ctx.lineWidth = Math.max(1.2, 4.5 * (1 - launchRaw * 0.8));
             ctx.beginPath();
             ctx.moveTo(x1, y1);
             ctx.lineTo(x2, y2);
@@ -6228,32 +8097,42 @@ export class SolarisEngine {
           if (launchRaw > 0.55) {
             const glintAlpha = Math.sin(((launchRaw - 0.55) / 0.45) * Math.PI) * 0.95;
             const glintR = minDim * (0.06 + (1 - launchRaw) * 0.06);
-            const gGrad = ctx.createRadialGradient(shipDrawX, shipDrawY, 0, shipDrawX, shipDrawY, glintR);
-            gGrad.addColorStop(0, `rgba(255, 255, 255, ${glintAlpha.toFixed(2)})`);
-            gGrad.addColorStop(0.35, `rgba(246, 211, 121, ${(glintAlpha * 0.6).toFixed(2)})`);
-            gGrad.addColorStop(1, 'rgba(232, 136, 255, 0)');
-            ctx.fillStyle = gGrad;
-            ctx.beginPath();
-            ctx.arc(shipDrawX, shipDrawY, glintR, 0, Math.PI * 2);
-            ctx.fill();
+            const glintSprite = this.getGlowSprite('#F6D379', glintR);
+            ctx.globalAlpha = glintAlpha;
+            ctx.drawImage(glintSprite, shipDrawX - glintR, shipDrawY - glintR, glintR * 2, glintR * 2);
           }
           ctx.restore();
         }
 
         if (disappearAlpha > 0.01 && shipScale > 1.2) {
-          ctx.save();
-          ctx.globalAlpha = ship3DFade * disappearAlpha;
-          this.renderCutsceneSolaris3D(
-            ctx,
-            shipDrawX,
-            shipDrawY,
-            shipScale,
-            yaw,
-            pitchRad,
-            bankRoll,
-            engineHeat
-          );
-          ctx.restore();
+          if (this.cutsceneAct1Ready) {
+            const shipLen0 = 0.97 * shipW0;
+            const shipLen = shipLen0 * (shipScale / startScale);
+            this.drawCutsceneShipByYaw(
+              ctx,
+              shipDrawX,
+              shipDrawY,
+              yaw,
+              shipLen,
+              disappearAlpha,
+              engineHeat,
+              bankRoll
+            );
+          } else {
+            ctx.save();
+            ctx.globalAlpha = disappearAlpha;
+            this.renderCutsceneSolaris3D(
+              ctx,
+              shipDrawX,
+              shipDrawY,
+              shipScale,
+              yaw,
+              pitchRad,
+              bankRoll,
+              engineHeat
+            );
+            ctx.restore();
+          }
         }
       }
 
@@ -6263,7 +8142,9 @@ export class SolarisEngine {
         const ringR = minDim * (0.06 + Math.pow(u, 0.72) * 0.95);
         const alpha = (1 - u) * 0.72;
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
+        if (this.effectiveQuality !== 'low') {
+          ctx.globalCompositeOperation = 'lighter';
+        }
         ctx.strokeStyle = `rgba(246, 211, 121, ${alpha.toFixed(2)})`;
         ctx.lineWidth = 4.5 * (1 - u * 0.65);
         ctx.beginPath();
@@ -6283,9 +8164,7 @@ export class SolarisEngine {
       }
       ctx.restore(); // end camZoom
 
-      // Subtle golden warp pulse during 0 -> 0.30s crossfade from title close-up
       const introPulse = t < 0.3 ? Math.sin((t / 0.3) * Math.PI) * 0.28 : 0;
-      // Peak transition flash into Act 2 (3.14s -> 3.35s)
       const endFlash = t > 3.12 ? Math.pow((t - 3.12) / 0.23, 2) * 0.96 : 0;
       const totalFlash = Math.min(1, Math.max(this.cutsceneFlash, endFlash, introPulse));
       if (totalFlash > 0.01) {
@@ -6312,7 +8191,6 @@ export class SolarisEngine {
       camZoom = 1.24 - ease * 0.24;
     }
 
-    // Camera tracks only 30% of the ship's displacement from screen center so the ship sweeps visibly across the arena
     const camFocusX = w * 0.5 + (this.player.x - w * 0.5) * 0.3;
     const camFocusY = h * 0.5 + (this.player.y - h * 0.5) * 0.3;
 
@@ -6342,7 +8220,6 @@ export class SolarisEngine {
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Small brass astrolabe center reticle at destination (w*0.5, h*0.5)
         ctx.strokeStyle = `rgba(232, 184, 75, ${(guideAlpha * 0.9).toFixed(3)})`;
         ctx.lineWidth = 1.1;
         ctx.beginPath();
@@ -6352,7 +8229,7 @@ export class SolarisEngine {
       }
     }
 
-    // Dimensional warp-exit rift behind incoming player ship (3.35s -> 4.35s)
+    // Dimensional warp-exit rift behind incoming player ship (3.35s -> 4.45s)
     if (t < 4.45) {
       const riftLife = Math.max(0, 1 - (t - 3.35) / 1.1);
       const rx = w * 0.18;
@@ -6362,15 +8239,12 @@ export class SolarisEngine {
         ctx.save();
         if (this.effectiveQuality === 'high') {
           ctx.globalCompositeOperation = 'lighter';
-          const rGrad = ctx.createRadialGradient(rx, ry, 0, rx, ry, riftR * 2.2);
-          rGrad.addColorStop(0, `rgba(255, 252, 245, ${(riftLife * 0.9).toFixed(2)})`);
-          rGrad.addColorStop(0.35, `rgba(232, 136, 255, ${(riftLife * 0.65).toFixed(2)})`);
-          rGrad.addColorStop(0.7, `rgba(232, 184, 75, ${(riftLife * 0.35).toFixed(2)})`);
-          rGrad.addColorStop(1, 'rgba(11, 19, 32, 0)');
-          ctx.fillStyle = rGrad;
-          ctx.beginPath();
-          ctx.arc(rx, ry, riftR * 2.2, 0, Math.PI * 2);
-          ctx.fill();
+          const magGlow = this.getGlowSprite('#E888FF', riftR * 2.1);
+          ctx.globalAlpha = riftLife * 0.65;
+          ctx.drawImage(magGlow, rx - riftR * 2.1, ry - riftR * 2.1, riftR * 4.2, riftR * 4.2);
+          const whiteGlow = this.getGlowSprite('#FFFDF7', riftR * 1.1);
+          ctx.globalAlpha = riftLife * 0.85;
+          ctx.drawImage(whiteGlow, rx - riftR * 1.1, ry - riftR * 1.1, riftR * 2.2, riftR * 2.2);
         } else if (this.effectiveQuality === 'medium') {
           ctx.fillStyle = `rgba(232, 136, 255, ${(riftLife * 0.25).toFixed(2)})`;
           ctx.beginPath();
@@ -6378,6 +8252,7 @@ export class SolarisEngine {
           ctx.fill();
         }
 
+        ctx.globalAlpha = 1;
         ctx.strokeStyle = `rgba(246, 211, 121, ${(riftLife * 0.8).toFixed(2)})`;
         ctx.lineWidth = 2.2;
         ctx.beginPath();
@@ -6391,7 +8266,12 @@ export class SolarisEngine {
     for (const m of this.cutsceneSquadron) {
       if (!m.alive || m.alpha <= 0.01) continue;
       const e = m.enemy;
-      const spriteKey: keyof typeof SPRITE_URLS = e.type === 'MINI_SCOUT' ? 'SCOUT' : e.type;
+      const spriteKey: keyof typeof SPRITE_URLS =
+        e.type === 'MINI_BOSS' || e.type === 'BOSS'
+          ? 'BASTION'
+          : e.type === 'MINI_SCOUT'
+            ? 'SCOUT'
+            : e.type;
       const pair = this.sprites[spriteKey];
       const drawSize =
         e.type === 'BASTION' ? 68 : e.type === 'STRIKER' ? 54 : 46;
@@ -6407,52 +8287,55 @@ export class SolarisEngine {
       ctx.restore();
     }
 
-    // Render slow-motion golden plasma bolts
-    for (const b of this.cutsceneBolts) {
+    // Render slow-motion golden plasma bolts (cached bolt sprite, zero per-frame gradients)
+    let boltsBatchOpen = false;
+    for (let i = 0; i < this.cutsceneBolts.length; i++) {
+      const b = this.cutsceneBolts[i];
       if (!b.active) continue;
+      if (!boltsBatchOpen) {
+        ctx.save();
+        if (this.effectiveQuality !== 'low') {
+          ctx.globalCompositeOperation = 'lighter';
+        }
+        boltsBatchOpen = true;
+      }
+      const boltSprite = this.ensureCutsceneBoltSprite();
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
       const ang = Math.atan2(b.vy, b.vx);
       ctx.translate(b.x, b.y);
       ctx.rotate(ang);
-      const bGrad = ctx.createLinearGradient(-22, 0, 10, 0);
-      bGrad.addColorStop(0, 'rgba(232, 184, 75, 0)');
-      bGrad.addColorStop(0.6, '#E8B84B');
-      bGrad.addColorStop(1, '#FFFDF7');
-      ctx.fillStyle = bGrad;
-      ctx.beginPath();
-      ctx.ellipse(-4, 0, 16, 3.2, 0, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.drawImage(boltSprite, -22, -4.5, 34, 9);
+      ctx.restore();
+    }
+    if (boltsBatchOpen) {
       ctx.restore();
     }
 
     // Render Player Solaris ship
-    ctx.save();
-    ctx.translate(this.player.x, this.player.y);
-    ctx.rotate(this.player.angle);
-    ctx.translate(-this.player.recoil * 4, 0);
     const arrivalBoost = t < 5.15 ? 1.85 : 1.05;
-    this.drawShipHull(ctx, t < 5.15, arrivalBoost, false);
-    ctx.restore();
+    const recoilX = this.player.x - Math.cos(this.player.angle) * this.player.recoil * 4;
+    const recoilY = this.player.y - Math.sin(this.player.angle) * this.player.recoil * 4;
+    if (this.cutsceneTopImage) {
+      this.drawCutsceneTopShip(ctx, recoilX, recoilY, this.player.angle, 54, 1, arrivalBoost);
+    } else {
+      ctx.save();
+      ctx.translate(recoilX, recoilY);
+      ctx.rotate(this.player.angle);
+      this.drawShipHull(ctx, t < 5.15, arrivalBoost, false);
+      ctx.restore();
+    }
 
     this.renderParticlesAndWaves(ctx);
     ctx.restore();
 
-    // Subtle slow-motion desaturated edge vignette during slow-mo engagement
+    // Slow-motion edge vignette via cached vignette canvas (zero per-frame gradients)
     if (this.cutsceneTimeScale < 0.95) {
       const slowIntensity = (1 - this.cutsceneTimeScale) / 0.76;
-      const vig = ctx.createRadialGradient(
-        w * 0.5,
-        h * 0.5,
-        minDim * 0.28,
-        w * 0.5,
-        h * 0.5,
-        Math.hypot(w, h) * 0.58
-      );
-      vig.addColorStop(0, 'rgba(11, 19, 32, 0)');
-      vig.addColorStop(1, `rgba(6, 10, 20, ${(slowIntensity * 0.45).toFixed(3)})`);
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, w, h);
+      const vigCanvas = this.ensureCutsceneVignetteCache(w, h);
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, Math.max(0, slowIntensity));
+      ctx.drawImage(vigCanvas, 0, 0, w, h);
+      ctx.restore();
     }
 
     if (this.cutsceneFlash > 0.01) {
@@ -6531,15 +8414,8 @@ export class SolarisEngine {
       ctx.save();
       if (this.effectiveQuality === 'high') {
         ctx.globalCompositeOperation = 'lighter';
-        const grad = ctx.createRadialGradient(nozzle.x, nozzle.y, 0, nozzle.x, nozzle.y, glowR);
-        grad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-        grad.addColorStop(0.28, 'rgba(130, 238, 255, 0.86)');
-        grad.addColorStop(0.58, 'rgba(232, 184, 75, 0.56)');
-        grad.addColorStop(1, 'rgba(232, 136, 255, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(nozzle.x, nozzle.y, glowR, 0, Math.PI * 2);
-        ctx.fill();
+        const glowSprite = this.getGlowSprite(PALETTE.brass, glowR);
+        ctx.drawImage(glowSprite, nozzle.x - glowR, nozzle.y - glowR, glowR * 2, glowR * 2);
       } else if (this.effectiveQuality === 'medium') {
         ctx.fillStyle = 'rgba(232, 184, 75, 0.45)';
         ctx.beginPath();
@@ -6881,7 +8757,9 @@ export class SolarisEngine {
 
         // Specular sunlight + hyperspace sheen on canopy dome
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
+        if (this.effectiveQuality !== 'low') {
+          ctx.globalCompositeOperation = 'lighter';
+        }
         const sheenGrad = ctx.createRadialGradient(
           domeF.x,
           domeApex.y,

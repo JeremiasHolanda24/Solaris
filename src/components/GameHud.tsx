@@ -1,7 +1,8 @@
 import { memo } from 'react';
 import { Pause, Play, Settings, Zap } from 'lucide-react';
-import { TouchPoint } from '../game/types';
+import { BossKind, TouchPoint, UPGRADE_CATALOG, UpgradeId } from '../game/types';
 import { useI18n } from '../i18n';
+import { UPGRADE_VISUALS } from './UpgradeModal';
 
 interface ScoreComboHudProps {
   score: number;
@@ -449,3 +450,134 @@ export const MobileControlsHud = memo(function MobileControlsHud({
     </>
   );
 });
+
+interface BossHealthBarHudProps {
+  bossKind: BossKind;
+  bossHpRatio: number;
+  bossPhase: number;
+  hudScale: number;
+}
+
+export const BossHealthBarHud = memo(function BossHealthBarHud({
+  bossKind,
+  bossHpRatio,
+  bossPhase,
+  hudScale,
+}: BossHealthBarHudProps) {
+  const { t } = useI18n();
+  const isMainBoss = bossKind === 'BOSS';
+  const isEnraged = isMainBoss && bossPhase >= 3;
+  const clamped = Math.max(0, Math.min(1, bossHpRatio));
+
+  return (
+    <div
+      className="self-center flex flex-col items-center gap-1 w-56 sm:w-80 max-w-full"
+      style={{ zoom: hudScale }}
+    >
+      <div className="flex items-center justify-between w-full gap-2 text-[10px] sm:text-xs font-mono tracking-wider">
+        <span
+          className={`font-display font-semibold truncate ${
+            isMainBoss ? 'text-[#FF7B66]' : 'text-[#E8B84B]'
+          }`}
+        >
+          {t(isMainBoss ? 'boss.main.name' : 'boss.mini.name')}
+        </span>
+        {isMainBoss && (
+          <span
+            className={`shrink-0 font-semibold ${
+              isEnraged ? 'text-[#FF7B66] animate-warning-pulse-fast' : 'text-[#F4EFE6]/75'
+            }`}
+          >
+            {isEnraged ? t('boss.enrage') : t('boss.phase', { phase: bossPhase })}
+          </span>
+        )}
+      </div>
+
+      <div
+        className={`relative h-2 w-full overflow-hidden rounded-xs bg-[#0B1320]/85 border ${
+          isMainBoss ? 'border-[#FF7B66]/55' : 'border-[#E8B84B]/45'
+        }`}
+      >
+        <div
+          className={`h-full origin-left transition-transform duration-75 ${
+            isMainBoss ? 'bg-[#FF7B66]' : 'bg-[#E8B84B]'
+          }`}
+          style={{ transform: `scaleX(${clamped})` }}
+        />
+        {isMainBoss && (
+          <>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 bottom-0 left-[33%] w-px bg-[#0B1320]/70"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 bottom-0 left-[66%] w-px bg-[#0B1320]/70"
+            />
+          </>
+        )}
+      </div>
+    </div>
+  );
+});
+
+interface UpgradesHudProps {
+  upgrades: Readonly<Record<string, number>>;
+  upgradesVersion: number;
+  hudScale: number;
+}
+
+export const UpgradesHud = memo(function UpgradesHud({
+  upgrades,
+  upgradesVersion,
+  hudScale,
+}: UpgradesHudProps) {
+  const { t } = useI18n();
+  if (upgradesVersion <= 0) return null;
+
+  const activeItems: Array<{ id: UpgradeId; level: number; isSuperior: boolean }> = [];
+  for (let i = 0; i < UPGRADE_CATALOG.length; i++) {
+    const def = UPGRADE_CATALOG[i];
+    const level = upgrades[def.id] ?? 0;
+    if (level > 0) {
+      activeItems.push({
+        id: def.id,
+        level,
+        isSuperior: def.tier === 'superior',
+      });
+    }
+  }
+  if (activeItems.length === 0) return null;
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-1 max-w-full"
+      style={{ zoom: hudScale }}
+      aria-label={t('upgrade.activeAria')}
+    >
+      {activeItems.map((item) => {
+        const meta = UPGRADE_VISUALS[item.id];
+        const Icon = meta.icon;
+        return (
+          <div
+            key={item.id}
+            title={`${t(meta.nameKey)} (${item.level})`}
+            className={`relative flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-xs border bg-[#0B1320]/80 ${
+              item.isSuperior
+                ? 'border-[#FF7B66]/45 text-[#FF7B66]'
+                : 'border-[#E8B84B]/35 text-[#E8B84B]'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" />
+            {item.level > 1 && (
+              <span className="absolute -bottom-0.5 -right-0.5 rounded-xs bg-[#101B2D] px-0.5 font-mono text-[8px] font-bold leading-none text-[#F4EFE6]">
+                {item.level}
+              </span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+

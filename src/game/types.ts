@@ -1,10 +1,83 @@
 import type { Lang } from '../i18n';
 
-export type GameState = 'TITLE_MENU' | 'INTRO_CUTSCENE' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
+export type GameState =
+  | 'TITLE_MENU'
+  | 'INTRO_CUTSCENE'
+  | 'PLAYING'
+  | 'PAUSED'
+  | 'UPGRADE'
+  | 'GAME_OVER';
 
-export type EnemyType = 'SCOUT' | 'STRIKER' | 'BASTION' | 'SPLITTER' | 'MINI_SCOUT';
+export type EnemyType =
+  | 'SCOUT'
+  | 'STRIKER'
+  | 'BASTION'
+  | 'SPLITTER'
+  | 'MINI_SCOUT'
+  | 'MINI_BOSS'
+  | 'BOSS';
+
+export type BossKind = 'MINI_BOSS' | 'BOSS';
 
 export type ParticleKind = 'spark' | 'shard' | 'smoke' | 'star' | 'arc';
+
+export type UpgradeTier = 'common' | 'superior';
+
+export type UpgradeId =
+  | 'fireRate'
+  | 'damage'
+  | 'hull1'
+  | 'dashCooldown'
+  | 'moveSpeed'
+  | 'overdriveCharge'
+  | 'multiShot'
+  | 'piercing'
+  | 'hull2'
+  | 'overdrivePlus'
+  | 'dashTrail'
+  | 'emergencyRepair'
+  | 'sparkMagnet';
+
+export interface UpgradeDef {
+  id: UpgradeId;
+  tier: UpgradeTier;
+  maxLevel: number;
+  isRepair?: boolean;
+}
+
+export const UPGRADE_CATALOG: readonly UpgradeDef[] = [
+  // Common upgrades (Mini Boss)
+  { id: 'fireRate', tier: 'common', maxLevel: 4 },
+  { id: 'damage', tier: 'common', maxLevel: 3 },
+  { id: 'hull1', tier: 'common', maxLevel: 4, isRepair: true },
+  { id: 'dashCooldown', tier: 'common', maxLevel: 3 },
+  { id: 'moveSpeed', tier: 'common', maxLevel: 3 },
+  { id: 'overdriveCharge', tier: 'common', maxLevel: 3 },
+  // Superior upgrades (Boss)
+  { id: 'multiShot', tier: 'superior', maxLevel: 2 },
+  { id: 'piercing', tier: 'superior', maxLevel: 2 },
+  { id: 'hull2', tier: 'superior', maxLevel: 5, isRepair: true },
+  { id: 'overdrivePlus', tier: 'superior', maxLevel: 2 },
+  { id: 'dashTrail', tier: 'superior', maxLevel: 2 },
+  { id: 'emergencyRepair', tier: 'superior', maxLevel: 1, isRepair: true },
+  { id: 'sparkMagnet', tier: 'superior', maxLevel: 2 },
+] as const;
+
+export const UPGRADE_DEFS_BY_ID: Record<UpgradeId, UpgradeDef> = {
+  fireRate: UPGRADE_CATALOG[0],
+  damage: UPGRADE_CATALOG[1],
+  hull1: UPGRADE_CATALOG[2],
+  dashCooldown: UPGRADE_CATALOG[3],
+  moveSpeed: UPGRADE_CATALOG[4],
+  overdriveCharge: UPGRADE_CATALOG[5],
+  multiShot: UPGRADE_CATALOG[6],
+  piercing: UPGRADE_CATALOG[7],
+  hull2: UPGRADE_CATALOG[8],
+  overdrivePlus: UPGRADE_CATALOG[9],
+  dashTrail: UPGRADE_CATALOG[10],
+  emergencyRepair: UPGRADE_CATALOG[11],
+  sparkMagnet: UPGRADE_CATALOG[12],
+};
 
 export interface HudSnapshot {
   state: GameState;
@@ -27,6 +100,14 @@ export interface HudSnapshot {
   repairAnimRatio: number; // 0..1
   repairPulseId: number;
   hullHealProgress: number; // 0..1
+  isBoss: boolean;
+  bossKind: BossKind | null;
+  bossHpRatio: number; // 0..1 quantized in 0.02 steps
+  bossPhase: number; // 1..3
+  upgradeTier: UpgradeTier | null;
+  upgradeChoices: readonly UpgradeId[];
+  upgrades: Readonly<Record<string, number>>;
+  upgradesVersion: number;
 }
 
 export interface Enemy {
@@ -45,6 +126,10 @@ export interface Enemy {
   aiTimer: number;
   targetAngle: number;
   spin: number;
+  phase?: number;
+  bossKind?: BossKind;
+  patternIndex?: number;
+  dashHitCooldown?: number;
 }
 
 export interface Bullet {
@@ -57,6 +142,9 @@ export interface Bullet {
   fromPlayer: boolean;
   life: number;
   color: string;
+  pierceLeft: number;
+  lastHitEnemyId: number;
+  prevHitEnemyId: number;
 }
 
 export interface Spark {
