@@ -1,3 +1,5 @@
+import type { Lang } from '../i18n';
+
 export type GameState = 'TITLE_MENU' | 'INTRO_CUTSCENE' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 
 export type EnemyType = 'SCOUT' | 'STRIKER' | 'BASTION' | 'SPLITTER' | 'MINI_SCOUT';
@@ -179,6 +181,30 @@ export const DEFAULT_KEYBOARD_CONTROL_SETTINGS: KeyboardControlSettings = {
   mute: { primary: 'KeyM', secondary: '' },
 };
 
+export type GraphicsQuality = 'auto' | 'high' | 'medium' | 'low';
+export type EffectiveQuality = 'high' | 'medium' | 'low';
+export type FpsLimit = 0 | 60 | 30;
+
+export interface GraphicsSettings {
+  quality: GraphicsQuality;
+  fpsLimit: FpsLimit;
+  showFps: boolean;
+}
+
+export interface FpsSample {
+  fps: number;
+  frameMs: number;
+  updateMs: number;
+  renderMs: number;
+  effectiveQuality: EffectiveQuality;
+}
+
+export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
+  quality: 'auto',
+  fpsLimit: 0,
+  showFps: false,
+};
+
 export interface GameplaySettings {
   screenShake: number;
   hudScale: number;
@@ -186,6 +212,7 @@ export interface GameplaySettings {
   cockpitDamageFx: boolean;
   mobileControls: MobileControlSettings;
   keyboardControls: KeyboardControlSettings;
+  graphics: GraphicsSettings;
 }
 
 export const DEFAULT_GAMEPLAY_SETTINGS: GameplaySettings = {
@@ -212,13 +239,14 @@ export const DEFAULT_GAMEPLAY_SETTINGS: GameplaySettings = {
     pause: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.pause },
     mute: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.mute },
   },
+  graphics: { ...DEFAULT_GRAPHICS_SETTINGS },
 };
 
-export function formatKeyCode(code: string): string {
+export function formatKeyCode(code: string, lang: Lang = 'pt'): string {
   if (!code) return '—';
   switch (code) {
     case 'Space':
-      return 'Espaço';
+      return lang === 'en' ? 'Space' : 'Espaço';
     case 'ShiftLeft':
     case 'ShiftRight':
       return 'Shift';
@@ -229,11 +257,11 @@ export function formatKeyCode(code: string): string {
     case 'AltRight':
       return 'Alt';
     case 'Mouse0':
-      return 'Mouse Esq.';
+      return lang === 'en' ? 'Left Click' : 'Mouse Esq.';
     case 'Mouse1':
-      return 'Mouse Meio';
+      return lang === 'en' ? 'Middle Click' : 'Mouse Meio';
     case 'Mouse2':
-      return 'Mouse Dir.';
+      return lang === 'en' ? 'Right Click' : 'Mouse Dir.';
     case 'Mouse3':
       return 'Mouse 4';
     case 'Mouse4':
@@ -291,9 +319,9 @@ export function formatKeyCode(code: string): string {
   }
 }
 
-export function formatBindingPair(slot: KeyBindingSlot): string {
-  const first = slot.primary ? formatKeyCode(slot.primary) : '';
-  const second = slot.secondary ? formatKeyCode(slot.secondary) : '';
+export function formatBindingPair(slot: KeyBindingSlot, lang: Lang = 'pt'): string {
+  const first = slot.primary ? formatKeyCode(slot.primary, lang) : '';
+  const second = slot.secondary ? formatKeyCode(slot.secondary, lang) : '';
   if (first && second) return `${first}/${second}`;
   if (first) return first;
   if (second) return second;
@@ -304,7 +332,10 @@ function slotHasCode(slot: KeyBindingSlot, code: string): boolean {
   return slot.primary === code || slot.secondary === code;
 }
 
-export function formatMovementLabel(keyboardControls: KeyboardControlSettings): string {
+export function formatMovementLabel(
+  keyboardControls: KeyboardControlSettings,
+  lang: Lang = 'pt'
+): string {
   const hasWasd =
     slotHasCode(keyboardControls.moveUp, 'KeyW') &&
     slotHasCode(keyboardControls.moveDown, 'KeyS') &&
@@ -318,11 +349,23 @@ export function formatMovementLabel(keyboardControls: KeyboardControlSettings): 
     slotHasCode(keyboardControls.moveRight, 'ArrowRight');
 
   if (hasWasd) return 'WASD';
-  if (hasArrows) return 'Setas';
+  if (hasArrows) return lang === 'en' ? 'Arrows' : 'Setas';
 
-  const up = formatKeyCode(keyboardControls.moveUp.primary || keyboardControls.moveUp.secondary);
-  const left = formatKeyCode(keyboardControls.moveLeft.primary || keyboardControls.moveLeft.secondary);
-  const down = formatKeyCode(keyboardControls.moveDown.primary || keyboardControls.moveDown.secondary);
-  const right = formatKeyCode(keyboardControls.moveRight.primary || keyboardControls.moveRight.secondary);
+  const up = formatKeyCode(
+    keyboardControls.moveUp.primary || keyboardControls.moveUp.secondary,
+    lang
+  );
+  const left = formatKeyCode(
+    keyboardControls.moveLeft.primary || keyboardControls.moveLeft.secondary,
+    lang
+  );
+  const down = formatKeyCode(
+    keyboardControls.moveDown.primary || keyboardControls.moveDown.secondary,
+    lang
+  );
+  const right = formatKeyCode(
+    keyboardControls.moveRight.primary || keyboardControls.moveRight.secondary,
+    lang
+  );
   return `${up}/${left}/${down}/${right}`;
 }

@@ -1,14 +1,19 @@
 import playerFrontSpriteUrl from '../assets/images/solaris_cockpit_closeup.png';
+import type { Lang } from '../i18n';
 import { GameAudio } from './audio';
 import {
   Bullet,
+  DEFAULT_GRAPHICS_SETTINGS,
   DEFAULT_KEYBOARD_CONTROL_SETTINGS,
   DEFAULT_MOBILE_CONTROL_SETTINGS,
+  EffectiveQuality,
   Enemy,
   EnemyType,
   FloatingText,
+  FpsSample,
   GameState,
   GameplaySettings,
+  GraphicsSettings,
   HudSnapshot,
   KeyBindingSlot,
   KeyboardControlSettings,
@@ -70,10 +75,21 @@ export class SolarisEngine {
   private audio: GameAudio;
   private onHudUpdate: (snapshot: HudSnapshot) => void;
   private onCutsceneComplete?: () => void;
+  private onFpsSample?: (sample: FpsSample) => void;
+  private onEffectiveQualityChange?: (quality: EffectiveQuality, autoReduced: boolean) => void;
   private tutorialActive = false;
 
   private rafId: number | null = null;
   private lastTime = 0;
+  private fpsWindowStart = 0;
+  private fpsFrameCount = 0;
+  private fpsUpdateMsSum = 0;
+  private fpsRenderMsSum = 0;
+  private debugProfilingEnabled = false;
+  private autoWindowStart = 0;
+  private autoFrameCount = 0;
+  private autoLowFpsStreak = 0;
+  private autoWarmupUntil = 0;
   private width = 1280;
   private height = 720;
   private dpr = 1;
@@ -183,6 +199,7 @@ export class SolarisEngine {
 
   // Cached transparent sprites (normal + ivory hit-flash silhouette)
   private sprites: Partial<Record<keyof typeof SPRITE_URLS, SpritePair>> = {};
+  private glowSpriteCache = new Map<string, HTMLCanvasElement>();
 
   // Entities & Object Pools (pre-allocated to eliminate runtime GC pauses)
   private nextEnemyId = 1;
@@ -210,6 +227,8 @@ export class SolarisEngine {
   }> = [];
 
   private hudSyncTimer = 0;
+  private lastSentHud: HudSnapshot | null = null;
+  private lang: Lang = 'pt';
   private screenShakeScale = 1;
   private showOffscreenIndicators = true;
   private mobileControls: MobileControlSettings = {
@@ -231,6 +250,8 @@ export class SolarisEngine {
     pause: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.pause },
     mute: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.mute },
   };
+  private graphics: GraphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
+  private effectiveQuality: EffectiveQuality = 'high';
 
   // Cinematic Intro Cutscene state
   private cutsceneTime = 0;
@@ -300,6 +321,19 @@ export class SolarisEngine {
     lobes: [],
   };
 
+  private bgCacheCanvas: HTMLCanvasElement | null = null;
+  private bgCacheW = 0;
+  private bgCacheH = 0;
+  private nebulaCache: {
+    canvas: HTMLCanvasElement;
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+    maxDim: number;
+    quality: EffectiveQuality;
+  } | null = null;
+
   private sceneryBodies: Array<
     | {
         kind: 'planet';
@@ -368,7 +402,9 @@ export class SolarisEngine {
     canvas: HTMLCanvasElement,
     audio: GameAudio,
     onHudUpdate: (snapshot: HudSnapshot) => void,
-    onCutsceneComplete?: () => void
+    onCutsceneComplete?: () => void,
+    onFpsSample?: (sample: FpsSample) => void,
+    onEffectiveQualityChange?: (quality: EffectiveQuality, autoReduced: boolean) => void
   ) {
     this.canvas = canvas;
     const context = canvas.getContext('2d', { alpha: false });
@@ -379,6 +415,8 @@ export class SolarisEngine {
     this.audio = audio;
     this.onHudUpdate = onHudUpdate;
     this.onCutsceneComplete = onCutsceneComplete;
+    this.onFpsSample = onFpsSample;
+    this.onEffectiveQualityChange = onEffectiveQualityChange;
     this.generateCombatScenery();
 
     try {
@@ -642,16 +680,115 @@ export class SolarisEngine {
     }
   }
 
+  private getDprCap(): number {
+    if (this.effectiveQuality === 'low') return 1;
+    if (this.effectiveQuality === 'medium') return 1.5;
+    return 2;
+  }
+
+  private resetAutoQualityWindow(now: number, warmupMs = 0): void {
+    this.autoWindowStart = now;
+    this.autoFrameCount = 0;
+    if (warmupMs > 0) {
+      this.autoWarmupUntil = Math.max(this.autoWarmupUntil, now + warmupMs);
+    }
+  }
+
   public startLoop(): void {
     if (this.rafId !== null) return;
-    this.lastTime = performance.now();
-    const tick = (now: number) => {
-      const rawDt = (now - this.lastTime) / 1000;
-      this.lastTime = now;
-      const dt = Math.min(Math.max(rawDt, 0), 0.05);
+    const nowInit = performance.now();
+    this.lastTime = nowInit;
+    this.fpsWindowStart = nowInit;
+    this.fpsFrameCount = 0;
+    this.fpsUpdateMsSum = 0;
+    this.fpsRenderMsSum = 0;
+    this.autoLowFpsStreak = 0;
+    this.resetAutoQualityWindow(nowInit, 2000);
 
-      this.update(dt);
-      this.render();
+    const tick = (now: number) => {
+      const elapsedMs = now - this.lastTime;
+      const limit = this.graphics.fpsLimit;
+      if (limit > 0) {
+        const minInterval = 1000 / limit;
+        if (elapsedMs < minInterval - 1) {
+          this.rafId = requestAnimationFrame(tick);
+          return;
+        }
+      }
+
+      this.lastTime = now;
+      const dt = Math.min(Math.max(elapsedMs / 1000, 0), 0.05);
+
+      if (this.debugProfilingEnabled) {
+        const t0 = performance.now();
+        this.update(dt);
+        const t1 = performance.now();
+        this.render();
+        const t2 = performance.now();
+        this.fpsUpdateMsSum += t1 - t0;
+        this.fpsRenderMsSum += t2 - t1;
+      } else {
+        this.update(dt);
+        this.render();
+      }
+
+      this.fpsFrameCount += 1;
+      const windowElapsedMs = now - this.fpsWindowStart;
+      if (windowElapsedMs >= 500) {
+        if (
+          (this.graphics.showFps || this.debugProfilingEnabled) &&
+          this.onFpsSample &&
+          this.fpsFrameCount > 0
+        ) {
+          const fps = Math.round((this.fpsFrameCount * 1000) / windowElapsedMs);
+          const frameMs = Math.round((windowElapsedMs / this.fpsFrameCount) * 10) / 10;
+          const updateMs = Math.round((this.fpsUpdateMsSum / this.fpsFrameCount) * 100) / 100;
+          const renderMs = Math.round((this.fpsRenderMsSum / this.fpsFrameCount) * 100) / 100;
+          this.onFpsSample({
+            fps,
+            frameMs,
+            updateMs,
+            renderMs,
+            effectiveQuality: this.effectiveQuality,
+          });
+        }
+        this.fpsWindowStart = now;
+        this.fpsFrameCount = 0;
+        this.fpsUpdateMsSum = 0;
+        this.fpsRenderMsSum = 0;
+      }
+
+      // Automatic quality downscaler: measure 2s windows outside pause, hidden tab, and 2s post-transition warmup
+      const isHidden = typeof document !== 'undefined' && document.hidden;
+      if (
+        this.graphics.quality !== 'auto' ||
+        this.state === 'PAUSED' ||
+        isHidden ||
+        now < this.autoWarmupUntil
+      ) {
+        this.autoWindowStart = now;
+        this.autoFrameCount = 0;
+      } else {
+        this.autoFrameCount += 1;
+        const autoElapsedMs = now - this.autoWindowStart;
+        if (autoElapsedMs >= 2000) {
+          const avgFps = (this.autoFrameCount * 1000) / autoElapsedMs;
+          if (avgFps < 45) {
+            this.autoLowFpsStreak += 1;
+            if (this.autoLowFpsStreak >= 3 && this.effectiveQuality !== 'low') {
+              this.autoLowFpsStreak = 0;
+              this.effectiveQuality = this.effectiveQuality === 'high' ? 'medium' : 'low';
+              this.resize();
+              this.onEffectiveQualityChange?.(this.effectiveQuality, true);
+              this.resetAutoQualityWindow(now, 2000);
+            }
+          } else {
+            this.autoLowFpsStreak = 0;
+          }
+          this.autoWindowStart = now;
+          this.autoFrameCount = 0;
+        }
+      }
 
       this.rafId = requestAnimationFrame(tick);
     };
@@ -713,6 +850,7 @@ export class SolarisEngine {
     this.generateCombatScenery();
     this.initIntroCutscene();
     this.state = 'INTRO_CUTSCENE';
+    this.resetAutoQualityWindow(performance.now(), 2000);
     this.audio.playCutsceneWarpSequence();
     this.emitHud();
   }
@@ -758,6 +896,11 @@ export class SolarisEngine {
       accentRgb: nebPal.accentRgb,
       lobes,
     };
+    if (this.width > 0 && this.height > 0) {
+      this.rebuildNebulaCache(this.width, this.height);
+    } else {
+      this.nebulaCache = null;
+    }
 
     const planetPalettes = [
       { litHex: '#FB923C', midHex: '#C2410C', darkHex: '#250F06', rimRgb: '253, 186, 116', bandRgb: '255, 237, 213' },
@@ -1070,6 +1213,7 @@ export class SolarisEngine {
 
   private finishCutsceneToGameplay(skipped: boolean): void {
     this.state = 'PLAYING';
+    this.resetAutoQualityWindow(performance.now(), 2000);
     this.arenaZoom = 1;
     this.cutsceneTimeScale = 1;
     this.cutsceneFlash = 0;
@@ -1105,11 +1249,14 @@ export class SolarisEngine {
     if (this.playerDying) return;
     if (this.state === 'PLAYING') {
       this.state = 'PAUSED';
+      this.resetAutoQualityWindow(performance.now(), 2000);
       this.clearAllInputs();
       this.emitHud();
     } else if (this.state === 'PAUSED') {
       this.state = 'PLAYING';
-      this.lastTime = performance.now();
+      const now = performance.now();
+      this.lastTime = now;
+      this.resetAutoQualityWindow(now, 2000);
       this.emitHud();
     }
   }
@@ -1117,6 +1264,7 @@ export class SolarisEngine {
   public returnToTitle(): void {
     this.audio.stopCutsceneAudio();
     this.state = 'TITLE_MENU';
+    this.resetAutoQualityWindow(performance.now(), 2000);
     this.playerDying = false;
     this.playerDetonated = false;
     this.hullHealProgress = 0;
@@ -1266,6 +1414,22 @@ export class SolarisEngine {
     }
   }
 
+  public setLanguage(lang: Lang): void {
+    if (this.lang === lang) return;
+    this.lang = lang;
+    if (this.waveBanner !== null && this.waveBannerTimer > 0) {
+      this.waveBanner = this.formatWaveBanner(this.wave);
+      this.emitHud();
+    }
+  }
+
+  private formatWaveBanner(waveNum: number): string {
+    if (waveNum === 10) {
+      return this.lang === 'en' ? 'Wave 10 · Expanded Zone' : 'Onda 10 · Zona Expandida';
+    }
+    return this.lang === 'en' ? `Wave ${waveNum}` : `Onda ${waveNum}`;
+  }
+
   private matchesSlot(code: string, slot: KeyBindingSlot): boolean {
     return code !== '' && (slot.primary === code || slot.secondary === code);
   }
@@ -1324,6 +1488,44 @@ export class SolarisEngine {
         mute: { ...settings.keyboardControls.mute },
       };
     }
+    if (settings.graphics) {
+      const wasShowingFps = this.graphics.showFps;
+      const prevQualitySetting = this.graphics.quality;
+      const prevEffective = this.effectiveQuality;
+      this.graphics = { ...settings.graphics };
+
+      if (this.graphics.quality === 'auto') {
+        if (prevQualitySetting !== 'auto') {
+          this.effectiveQuality = 'high';
+          this.autoLowFpsStreak = 0;
+          this.resetAutoQualityWindow(performance.now(), 2000);
+        }
+      } else {
+        this.effectiveQuality = this.graphics.quality;
+        this.autoLowFpsStreak = 0;
+      }
+
+      if (this.effectiveQuality !== prevEffective) {
+        this.resize();
+        this.onEffectiveQualityChange?.(this.effectiveQuality, false);
+      }
+
+      if (!wasShowingFps && this.graphics.showFps) {
+        this.fpsWindowStart = performance.now();
+        this.fpsFrameCount = 0;
+        this.fpsUpdateMsSum = 0;
+        this.fpsRenderMsSum = 0;
+      }
+    }
+  }
+
+  public setDebugProfiling(enabled: boolean): void {
+    if (this.debugProfilingEnabled === enabled) return;
+    this.debugProfilingEnabled = enabled;
+    this.fpsWindowStart = performance.now();
+    this.fpsFrameCount = 0;
+    this.fpsUpdateMsSum = 0;
+    this.fpsRenderMsSum = 0;
   }
 
   private toCanvasCoords(
@@ -1344,16 +1546,187 @@ export class SolarisEngine {
     return this.pointerScratch;
   }
 
+  private ensureBgCache(w: number, h: number): HTMLCanvasElement {
+    const safeW = Math.max(1, Math.floor(w));
+    const safeH = Math.max(1, Math.floor(h));
+    if (!this.bgCacheCanvas || this.bgCacheW !== safeW || this.bgCacheH !== safeH) {
+      const canvas = this.bgCacheCanvas ?? document.createElement('canvas');
+      canvas.width = safeW;
+      canvas.height = safeH;
+      const bctx = canvas.getContext('2d', { alpha: false });
+      if (bctx) {
+        const bgGrad = bctx.createRadialGradient(
+          safeW * 0.5,
+          safeH * 0.55,
+          30,
+          safeW * 0.5,
+          safeH * 0.5,
+          Math.max(safeW, safeH) * 0.78
+        );
+        bgGrad.addColorStop(0, PALETTE.bgRadial);
+        bgGrad.addColorStop(1, PALETTE.bgDeep);
+        bctx.fillStyle = bgGrad;
+        bctx.fillRect(0, 0, safeW, safeH);
+      }
+      this.bgCacheCanvas = canvas;
+      this.bgCacheW = safeW;
+      this.bgCacheH = safeH;
+    }
+    return this.bgCacheCanvas;
+  }
+
+  private rebuildNebulaCache(w: number, h: number): void {
+    if (w <= 0 || h <= 0 || this.effectiveQuality === 'low' || this.combatNebula.lobes.length === 0) {
+      this.nebulaCache = null;
+      return;
+    }
+    const maxDim = Math.max(w, h);
+    const neb = this.combatNebula;
+    const nebBaseR = maxDim * neb.scale;
+    const lobeStep = this.effectiveQuality === 'medium' ? 2 : 1;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    for (let i = 0; i < neb.lobes.length; i += lobeStep) {
+      const lobe = neb.lobes[i];
+      const lx = lobe.dx * nebBaseR;
+      const ly = lobe.dy * nebBaseR;
+      const lrX = lobe.rx * nebBaseR;
+      const lrY = lobe.ry * nebBaseR;
+      const cosR = Math.cos(lobe.rot);
+      const sinR = Math.sin(lobe.rot);
+      const halfW = Math.hypot(lrX * cosR, lrY * sinR);
+      const halfH = Math.hypot(lrX * sinR, lrY * cosR);
+      if (lx - halfW < minX) minX = lx - halfW;
+      if (lx + halfW > maxX) maxX = lx + halfW;
+      if (ly - halfH < minY) minY = ly - halfH;
+      if (ly + halfH > maxY) maxY = ly + halfH;
+    }
+
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+      this.nebulaCache = null;
+      return;
+    }
+
+    const pad = 2;
+    minX = Math.floor(minX - pad);
+    minY = Math.floor(minY - pad);
+    maxX = Math.ceil(maxX + pad);
+    maxY = Math.ceil(maxY + pad);
+
+    const boxW = Math.max(4, maxX - minX);
+    const boxH = Math.max(4, maxY - minY);
+    const cacheW = Math.max(2, Math.ceil(boxW * 0.5));
+    const cacheH = Math.max(2, Math.ceil(boxH * 0.5));
+
+    const canvas = this.nebulaCache?.canvas ?? document.createElement('canvas');
+    canvas.width = cacheW;
+    canvas.height = cacheH;
+    const nctx = canvas.getContext('2d');
+    if (nctx) {
+      nctx.clearRect(0, 0, cacheW, cacheH);
+      nctx.save();
+      nctx.scale(cacheW / boxW, cacheH / boxH);
+      nctx.translate(-minX, -minY);
+      nctx.globalCompositeOperation = 'screen';
+
+      for (let i = 0; i < neb.lobes.length; i += lobeStep) {
+        const lobe = neb.lobes[i];
+        const rgb =
+          lobe.colorIdx === 0 ? neb.coreRgb : lobe.colorIdx === 1 ? neb.midRgb : neb.accentRgb;
+        const lx = lobe.dx * nebBaseR;
+        const ly = lobe.dy * nebBaseR;
+        const lrX = lobe.rx * nebBaseR;
+        const lrY = lobe.ry * nebBaseR;
+
+        nctx.save();
+        nctx.translate(lx, ly);
+        nctx.rotate(lobe.rot);
+        nctx.scale(1, lrY / lrX);
+        const nGrad = nctx.createRadialGradient(0, 0, lrX * 0.04, 0, 0, lrX);
+        nGrad.addColorStop(0, `rgba(${rgb}, ${(lobe.alpha * 1.15).toFixed(3)})`);
+        nGrad.addColorStop(0.42, `rgba(${rgb}, ${(lobe.alpha * 0.6).toFixed(3)})`);
+        nGrad.addColorStop(1, `rgba(${rgb}, 0)`);
+        nctx.fillStyle = nGrad;
+        nctx.beginPath();
+        nctx.arc(0, 0, lrX, 0, Math.PI * 2);
+        nctx.fill();
+        nctx.restore();
+      }
+      nctx.restore();
+    }
+
+    this.nebulaCache = {
+      canvas,
+      offsetX: minX,
+      offsetY: minY,
+      width: boxW,
+      height: boxH,
+      maxDim,
+      quality: this.effectiveQuality,
+    };
+  }
+
+  private getGlowSprite(color: string, radius: number): HTMLCanvasElement {
+    const bucketR = Math.max(8, Math.ceil(Math.max(1, radius) / 8) * 8);
+    const key = `${color}|${bucketR}`;
+    const cached = this.glowSpriteCache.get(key);
+    if (cached) return cached;
+
+    let rgb = '232, 184, 75';
+    const trimmed = color.trim();
+    if (trimmed.startsWith('#') && trimmed.length >= 7) {
+      const r = parseInt(trimmed.slice(1, 3), 16);
+      const g = parseInt(trimmed.slice(3, 5), 16);
+      const b = parseInt(trimmed.slice(5, 7), 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        rgb = `${r}, ${g}, ${b}`;
+      }
+    } else if (trimmed.startsWith('rgb')) {
+      const match = trimmed.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+      if (match) {
+        rgb = `${match[1]}, ${match[2]}, ${match[3]}`;
+      }
+    } else if (trimmed.includes(',')) {
+      rgb = trimmed;
+    }
+
+    const size = bucketR * 2;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const gctx = canvas.getContext('2d');
+    if (gctx) {
+      const innerR = Math.max(1, bucketR * 0.08);
+      const grad = gctx.createRadialGradient(bucketR, bucketR, innerR, bucketR, bucketR, bucketR);
+      grad.addColorStop(0, `rgba(${rgb}, 1)`);
+      grad.addColorStop(0.52, `rgba(${rgb}, 0.44)`);
+      grad.addColorStop(1, `rgba(${rgb}, 0)`);
+      gctx.fillStyle = grad;
+      gctx.fillRect(0, 0, size, size);
+    }
+
+    if (this.glowSpriteCache.size < 128) {
+      this.glowSpriteCache.set(key, canvas);
+    }
+    return canvas;
+  }
+
   private resize = (): void => {
     const parent = this.canvas.parentElement;
     const w = Math.max(1, Math.floor(parent ? parent.clientWidth : window.innerWidth));
     const h = Math.max(1, Math.floor(parent ? parent.clientHeight : window.innerHeight));
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = Math.min(window.devicePixelRatio || 1, this.getDprCap());
     this.width = w;
     this.height = h;
     this.canvas.width = Math.floor(w * this.dpr);
     this.canvas.height = Math.floor(h * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.ensureBgCache(w, h);
+    this.rebuildNebulaCache(w, h);
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -1607,14 +1980,24 @@ export class SolarisEngine {
     this.clearAllInputs();
     if (this.state === 'PLAYING' && !this.playerDying) {
       this.state = 'PAUSED';
+      this.resetAutoQualityWindow(performance.now(), 2000);
       this.emitHud();
     }
+  };
+
+  private handleVisibilityChange = (): void => {
+    const now = performance.now();
+    this.lastTime = now;
+    this.fpsWindowStart = now;
+    this.fpsFrameCount = 0;
+    this.resetAutoQualityWindow(now, 2000);
   };
 
   private bindEvents(): void {
     window.addEventListener('resize', this.resize);
     window.addEventListener('orientationchange', this.resize);
     document.addEventListener('fullscreenchange', this.resize);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     if (typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
       this.resizeObserver = new ResizeObserver(() => this.resize());
       this.resizeObserver.observe(this.canvas.parentElement);
@@ -1636,6 +2019,7 @@ export class SolarisEngine {
     window.removeEventListener('resize', this.resize);
     window.removeEventListener('orientationchange', this.resize);
     document.removeEventListener('fullscreenchange', this.resize);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -1698,11 +2082,11 @@ export class SolarisEngine {
     this.waveSpawnQueue = queue;
     this.spawnTimer = waveNum === 1 ? 0.85 : waveNum >= 10 ? 0.45 : 0.65;
     if (waveNum === 10) {
-      this.waveBanner = 'Onda 10 · Zona Expandida';
+      this.waveBanner = this.formatWaveBanner(10);
       this.waveBannerTimer = 2.6;
       this.spawnShockwave(this.width * 0.5, this.height * 0.5, Math.max(this.width, this.height) * 0.75, PALETTE.brass, 2.8, 0.75, true);
     } else {
-      this.waveBanner = `Onda ${waveNum}`;
+      this.waveBanner = this.formatWaveBanner(waveNum);
       this.waveBannerTimer = 1.9;
     }
     this.emitHud();
@@ -1813,8 +2197,14 @@ export class SolarisEngine {
     kind: ParticleKind = 'spark',
     growth = 0,
     angle = Math.random() * Math.PI * 2,
-    vAngle = 0
+    vAngle = 0,
+    essential = false
   ): void {
+    if (!essential) {
+      if (this.effectiveQuality === 'low' && Math.random() > 0.3) return;
+      if (this.effectiveQuality === 'medium' && Math.random() > 0.6) return;
+    }
+
     // O(1) amortized ring-cursor scan; recycles oldest slot cleanly if saturated
     let slot: Particle | null = null;
     for (let n = 0; n < PARTICLE_POOL_SIZE; n++) {
@@ -1847,7 +2237,15 @@ export class SolarisEngine {
     slot.drag = drag;
   }
 
-  private spawnBurst(x: number, y: number, count: number, color: string, speed = 220, size = 3): void {
+  private spawnBurst(
+    x: number,
+    y: number,
+    count: number,
+    color: string,
+    speed = 220,
+    size = 3,
+    essential = false
+  ): void {
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = speed * (0.35 + Math.random() * 0.85);
@@ -1860,7 +2258,11 @@ export class SolarisEngine {
         0.28 + Math.random() * 0.35,
         color,
         0.92,
-        'spark'
+        'spark',
+        0,
+        Math.random() * Math.PI * 2,
+        0,
+        essential
       );
     }
   }
@@ -1885,19 +2287,21 @@ export class SolarisEngine {
       scale === 'supernova' ? 0.68 : 0.38,
       true
     );
-    if (scale === 'large' || scale === 'supernova') {
-      this.spawnShockwave(
-        x,
-        y,
-        (scale === 'supernova' ? 125 : 46) * mult,
-        PALETTE.ivory,
-        scale === 'supernova' ? 2.6 : 1.6,
-        scale === 'supernova' ? 0.45 : 0.25,
-        false
-      );
-    }
-    if (scale === 'supernova') {
-      this.spawnShockwave(x, y, 270, PALETTE.coral, 2.4, 0.85, true);
+    if (this.effectiveQuality !== 'low') {
+      if (scale === 'large' || scale === 'supernova') {
+        this.spawnShockwave(
+          x,
+          y,
+          (scale === 'supernova' ? 125 : 46) * mult,
+          PALETTE.ivory,
+          scale === 'supernova' ? 2.6 : 1.6,
+          scale === 'supernova' ? 0.45 : 0.25,
+          false
+        );
+      }
+      if (scale === 'supernova') {
+        this.spawnShockwave(x, y, 270, PALETTE.coral, 2.4, 0.85, true);
+      }
     }
 
     // 2. Rotating hull & brass armor shards
@@ -2288,6 +2692,7 @@ export class SolarisEngine {
       // Phase 3: Transition cleanly to Game Over modal
       this.playerDying = false;
       this.state = 'GAME_OVER';
+      this.resetAutoQualityWindow(performance.now(), 2000);
       this.audio.playGameOver();
       this.emitHud();
     }
@@ -2711,7 +3116,7 @@ export class SolarisEngine {
             e.hitFlash = 0.095;
             e.vx += b.vx * 0.08;
             e.vy += b.vy * 0.08;
-            this.spawnBurst(b.x, b.y, 4, PALETTE.ivory, 130, 2);
+            this.spawnBurst(b.x, b.y, 4, PALETTE.ivory, 130, 2, true);
 
             if (e.hp <= 0) {
               this.destroyEnemy(j);
@@ -2842,7 +3247,7 @@ export class SolarisEngine {
     this.damagePulseId += 1;
     this.audio.playPlayerDamage();
     this.vibrate(45);
-    this.spawnBurst(p.x, p.y, 20, PALETTE.coralBright, 260, 3.2);
+    this.spawnBurst(p.x, p.y, 20, PALETTE.coralBright, 260, 3.2, true);
     this.spawnShockwave(p.x, p.y, 165, PALETTE.coral, 3.0, 0.4, false);
 
     // Defensive pulse pushes nearby enemies and clears immediate bullets
@@ -2957,14 +3362,28 @@ export class SolarisEngine {
       if (bonusValue > 0) {
         this.addScore(bonusValue);
       }
-      this.spawnFloatingText(p.x, p.y - 24, -42, '+1 CASCO', '#7AE4FF', 1.15);
+      this.spawnFloatingText(
+        p.x,
+        p.y - 24,
+        -42,
+        this.lang === 'en' ? '+1 HULL' : '+1 CASCO',
+        '#7AE4FF',
+        1.15
+      );
       this.spawnShockwave(p.x, p.y, 148, '#5CE1FF', 2.4, 0.56, true);
-      this.spawnBurst(p.x, p.y, 16, '#7AE4FF', 210, 2.5);
+      this.spawnBurst(p.x, p.y, 16, '#7AE4FF', 210, 2.5, true);
     } else {
       this.hullHealProgress = 0;
       this.repairAnimTimer = 0.65;
       this.addScore(150);
-      this.spawnFloatingText(p.x, p.y - 24, -42, '+150 ESCUDO', '#7AE4FF', 0.95);
+      this.spawnFloatingText(
+        p.x,
+        p.y - 24,
+        -42,
+        this.lang === 'en' ? '+150 SHIELD' : '+150 ESCUDO',
+        '#7AE4FF',
+        0.95
+      );
       this.spawnShockwave(p.x, p.y, 112, '#5CE1FF', 2.0, 0.42, false);
     }
     this.repairPulseId += 1;
@@ -3057,35 +3476,67 @@ export class SolarisEngine {
 
   private emitHud(): void {
     const p = this.player;
-    this.onHudUpdate({
+    const q = (val: number): number => Math.round(Math.max(0, Math.min(1, val)) * 50) / 50;
+
+    const next: HudSnapshot = {
       state: this.state,
       score: this.score,
       highScore: this.highScore,
       combo: this.combo,
-      comboTimerRatio: this.combo > 1 ? Math.max(0, this.comboTimer / this.comboDuration) : 0,
+      comboTimerRatio: this.combo > 1 ? q(this.comboTimer / this.comboDuration) : 0,
       wave: this.wave,
       hp: p.hp,
       maxHp: p.maxHp,
-      overdriveRatio: p.overdriveCharge / 100,
+      overdriveRatio: q(p.overdriveCharge / 100),
       overdriveActive: p.overdriveTimer > 0,
-      dashReadyRatio: 1 - p.dashCooldown / p.dashMaxCooldown,
+      dashReadyRatio: q(1 - p.dashCooldown / p.dashMaxCooldown),
       kills: this.kills,
       maxCombo: this.maxCombo,
       waveBanner: this.waveBanner,
       newRecord: this.newRecord,
-      damageFlashRatio: Math.max(0, Math.min(1, this.damageFlashTimer / this.damageFlashDuration)),
+      damageFlashRatio: q(this.damageFlashTimer / this.damageFlashDuration),
       damagePulseId: this.damagePulseId,
-      repairAnimRatio: Math.max(0, Math.min(1, this.repairAnimTimer / this.repairAnimDuration)),
+      repairAnimRatio: q(this.repairAnimTimer / this.repairAnimDuration),
       repairPulseId: this.repairPulseId,
-      hullHealProgress: p.hp < p.maxHp ? Math.max(0, Math.min(1, this.hullHealProgress)) : 0,
-    });
+      hullHealProgress: p.hp < p.maxHp ? q(this.hullHealProgress) : 0,
+    };
+
+    const prev = this.lastSentHud;
+    if (
+      prev &&
+      prev.state === next.state &&
+      prev.score === next.score &&
+      prev.highScore === next.highScore &&
+      prev.combo === next.combo &&
+      prev.comboTimerRatio === next.comboTimerRatio &&
+      prev.wave === next.wave &&
+      prev.hp === next.hp &&
+      prev.maxHp === next.maxHp &&
+      prev.overdriveRatio === next.overdriveRatio &&
+      prev.overdriveActive === next.overdriveActive &&
+      prev.dashReadyRatio === next.dashReadyRatio &&
+      prev.kills === next.kills &&
+      prev.maxCombo === next.maxCombo &&
+      prev.waveBanner === next.waveBanner &&
+      prev.newRecord === next.newRecord &&
+      prev.damageFlashRatio === next.damageFlashRatio &&
+      prev.damagePulseId === next.damagePulseId &&
+      prev.repairAnimRatio === next.repairAnimRatio &&
+      prev.repairPulseId === next.repairPulseId &&
+      prev.hullHealProgress === next.hullHealProgress
+    ) {
+      return;
+    }
+
+    this.lastSentHud = next;
+    this.onHudUpdate(next);
   }
 
   private syncCanvasSize(): void {
     const parent = this.canvas.parentElement;
     const targetW = Math.max(1, Math.floor(parent ? parent.clientWidth : window.innerWidth));
     const targetH = Math.max(1, Math.floor(parent ? parent.clientHeight : window.innerHeight));
-    const targetDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetDpr = Math.min(window.devicePixelRatio || 1, this.getDprCap());
     if (
       targetW !== this.width ||
       targetH !== this.height ||
@@ -3111,11 +3562,8 @@ export class SolarisEngine {
 
     ctx.save();
 
-    const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.55, 30, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
-    bgGrad.addColorStop(0, PALETTE.bgRadial);
-    bgGrad.addColorStop(1, PALETTE.bgDeep);
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, w, h);
+    const bgCanvas = this.ensureBgCache(w, h);
+    ctx.drawImage(bgCanvas, 0, 0, w, h);
 
     if (this.shakeIntensity > 0) {
       // Smooth damped harmonic screen shake
@@ -3214,42 +3662,35 @@ export class SolarisEngine {
     const originX = w * 0.5 - spanW * 0.5;
     const originY = h * 0.5 - spanH * 0.5;
 
-    // 1. Randomized Cosmic Nebula (unique position, scale & palette per match)
-    const neb = this.combatNebula;
-    const nebX = neb.normX * w - deepOffsetX * 0.85;
-    const nebY = neb.normY * h - deepOffsetY * 0.85;
-    const nebBaseR = maxDim * neb.scale;
+    // 1. Randomized Cosmic Nebula (cached at half resolution; skipped in low quality)
+    if (this.effectiveQuality !== 'low') {
+      if (
+        !this.nebulaCache ||
+        this.nebulaCache.maxDim !== maxDim ||
+        this.nebulaCache.quality !== this.effectiveQuality
+      ) {
+        this.rebuildNebulaCache(w, h);
+      }
+      if (this.nebulaCache) {
+        const neb = this.combatNebula;
+        const nebX = neb.normX * w - deepOffsetX * 0.85;
+        const nebY = neb.normY * h - deepOffsetY * 0.85;
 
-    ctx.save();
-    ctx.translate(nebX, nebY);
-    ctx.rotate(neb.rotation);
-    ctx.globalCompositeOperation = 'screen';
-
-    for (let i = 0; i < neb.lobes.length; i++) {
-      const lobe = neb.lobes[i];
-      const rgb =
-        lobe.colorIdx === 0 ? neb.coreRgb : lobe.colorIdx === 1 ? neb.midRgb : neb.accentRgb;
-      const lx = lobe.dx * nebBaseR;
-      const ly = lobe.dy * nebBaseR;
-      const lrX = lobe.rx * nebBaseR;
-      const lrY = lobe.ry * nebBaseR;
-      const pulse = 0.94 + 0.06 * Math.sin(this.ambientTime * 0.45 + i * 1.4);
-
-      ctx.save();
-      ctx.translate(lx, ly);
-      ctx.rotate(lobe.rot);
-      ctx.scale(1, lrY / lrX);
-      const nGrad = ctx.createRadialGradient(0, 0, lrX * 0.04, 0, 0, lrX * pulse);
-      nGrad.addColorStop(0, `rgba(${rgb}, ${(lobe.alpha * 1.15).toFixed(3)})`);
-      nGrad.addColorStop(0.42, `rgba(${rgb}, ${(lobe.alpha * 0.6).toFixed(3)})`);
-      nGrad.addColorStop(1, `rgba(${rgb}, 0)`);
-      ctx.fillStyle = nGrad;
-      ctx.beginPath();
-      ctx.arc(0, 0, lrX * pulse, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+        ctx.save();
+        ctx.translate(nebX, nebY);
+        ctx.rotate(neb.rotation);
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = 0.94 + 0.06 * (0.5 + 0.5 * Math.sin(this.ambientTime * 0.45));
+        ctx.drawImage(
+          this.nebulaCache.canvas,
+          this.nebulaCache.offsetX,
+          this.nebulaCache.offsetY,
+          this.nebulaCache.width,
+          this.nebulaCache.height
+        );
+        ctx.restore();
+      }
     }
-    ctx.restore();
 
     // 2. Dispersed Non-Overlapping Cosmic Scenery (Planets, Luminous Stars, Natural Satellites, Black Holes)
     for (let i = 0; i < this.sceneryBodies.length; i++) {
@@ -3748,8 +4189,12 @@ export class SolarisEngine {
       ctx.restore();
     }
 
-    // 3. Endless Deep-Space Starfield
-    for (const star of this.stars) {
+    // 3. Endless Deep-Space Starfield (100% / 70% / 40% by quality)
+    const starFactor =
+      this.effectiveQuality === 'low' ? 0.4 : this.effectiveQuality === 'medium' ? 0.7 : 1;
+    const starLimit = Math.max(1, Math.round(this.stars.length * starFactor));
+    for (let i = 0; i < starLimit; i++) {
+      const star = this.stars[i];
       const sx = originX + (((star.x * spanW - starScrollX * star.depth) % spanW + spanW) % spanW);
       const sy = originY + (((star.y * spanH - starScrollY * star.depth) % spanH + spanH) % spanH);
       const twinkle = 0.72 + 0.28 * Math.sin(this.ambientTime * 1.8 + star.twinklePhase);
@@ -3971,7 +4416,8 @@ export class SolarisEngine {
     ctx.globalCompositeOperation = 'lighter';
     ctx.translate(vpX, vpY);
 
-    const beamCount = 26;
+    const beamCount =
+      this.effectiveQuality === 'low' ? 10 : this.effectiveQuality === 'medium' ? 18 : 26;
     const coneHalfSpan = 0.32; // tight perspective fan aligned directly with fuselage axis
     for (let i = 0; i < beamCount; i++) {
       const normalized = (i / (beamCount - 1)) * 2 - 1; // -1 .. +1
@@ -4008,7 +4454,8 @@ export class SolarisEngine {
     }
 
     // 3. Soft Expanding Volumetric Nebula Clouds sweeping strictly along the ship's heading
-    const cloudWaves = 6;
+    const cloudWaves =
+      this.effectiveQuality === 'low' ? 2 : this.effectiveQuality === 'medium' ? 4 : 6;
     for (let i = 0; i < cloudWaves; i++) {
       const progress = (t * 0.46 + i / cloudWaves) % 1;
       const rOuter = vpDist * 0.45 + Math.pow(progress, 1.25) * fullTunnelLen * 0.95;
@@ -4033,29 +4480,40 @@ export class SolarisEngine {
     ctx.restore();
 
     // 4. Radiant Warp-Core Glow spilling into the lower-left ahead of the ship's nose
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const corePulse = 1 + 0.08 * Math.sin(t * 6.5);
-    const coreR = minDim * 0.52 * corePulse;
-    const coreGrad = ctx.createRadialGradient(glowOriginX, glowOriginY, 0, glowOriginX, glowOriginY, coreR);
-    coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-    coreGrad.addColorStop(0.24, 'rgba(255, 248, 232, 0.78)');
-    coreGrad.addColorStop(0.52, 'rgba(246, 178, 255, 0.36)');
-    coreGrad.addColorStop(0.8, 'rgba(232, 184, 75, 0.14)');
-    coreGrad.addColorStop(1, 'rgba(232, 184, 75, 0)');
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath();
-    ctx.arc(glowOriginX, glowOriginY, coreR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    if (this.effectiveQuality !== 'low') {
+      ctx.save();
+      const corePulse = 1 + 0.08 * Math.sin(t * 6.5);
+      const coreR = minDim * 0.52 * corePulse;
+      if (this.effectiveQuality === 'high') {
+        ctx.globalCompositeOperation = 'lighter';
+        const coreGrad = ctx.createRadialGradient(glowOriginX, glowOriginY, 0, glowOriginX, glowOriginY, coreR);
+        coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+        coreGrad.addColorStop(0.24, 'rgba(255, 248, 232, 0.78)');
+        coreGrad.addColorStop(0.52, 'rgba(246, 178, 255, 0.36)');
+        coreGrad.addColorStop(0.8, 'rgba(232, 184, 75, 0.14)');
+        coreGrad.addColorStop(1, 'rgba(232, 184, 75, 0)');
+        ctx.fillStyle = coreGrad;
+      } else {
+        ctx.fillStyle = 'rgba(255, 236, 210, 0.28)';
+      }
+      ctx.beginPath();
+      ctx.arc(glowOriginX, glowOriginY, coreR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
 
     // Helper: fast starlight & plasma streaks tightly aligned to the ship's exact movement vector
+    const streakRatio =
+      this.effectiveQuality === 'low' ? 0.4 : this.effectiveQuality === 'medium' ? 0.7 : 1;
+    const streakLimit = Math.max(1, Math.round(this.warpStreaks.length * streakRatio));
     const renderRadialWarpStreaks = (foregroundPass: boolean) => {
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      if (this.effectiveQuality === 'high') {
+        ctx.globalCompositeOperation = 'lighter';
+      }
       ctx.lineCap = 'round';
 
-      for (let i = 0; i < this.warpStreaks.length; i++) {
+      for (let i = 0; i < streakLimit; i++) {
         const ws = this.warpStreaks[i];
         if (ws.foreground !== foregroundPass) continue;
 
@@ -4272,15 +4730,18 @@ export class SolarisEngine {
       const auraR = 36 - progress * 8;
 
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, auraR);
-      glow.addColorStop(0, `rgba(156, 242, 255, ${(0.34 * envelope).toFixed(3)})`);
-      glow.addColorStop(0.55, `rgba(56, 189, 248, ${(0.24 * envelope).toFixed(3)})`);
-      glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-      ctx.fill();
+      if (this.effectiveQuality === 'high') {
+        ctx.globalCompositeOperation = 'lighter';
+        const glowSprite = this.getGlowSprite('#7AE4FF', auraR);
+        ctx.globalAlpha = 0.36 * envelope;
+        ctx.drawImage(glowSprite, -auraR, -auraR, auraR * 2, auraR * 2);
+        ctx.globalAlpha = 1;
+      } else if (this.effectiveQuality === 'medium') {
+        ctx.fillStyle = `rgba(122, 228, 255, ${(0.18 * envelope).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, auraR * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       // Contracting astrolabe pressurization & nanite seal ring
       ctx.strokeStyle = `rgba(122, 228, 255, ${(0.72 * envelope).toFixed(2)})`;
@@ -4302,14 +4763,16 @@ export class SolarisEngine {
     this.drawShipHull(ctx, p.overdriveTimer > 0 || dying, dying ? 0.3 : p.dashTimer > 0 ? 1.4 : 1, dyingFlash);
 
     // Progressive bluish scan-wave sweeping across the cockpit & hull during repair
-    if (!dying && this.repairAnimTimer > 0) {
+    if (!dying && this.repairAnimTimer > 0 && this.effectiveQuality !== 'low') {
       const ratio = this.repairAnimTimer / this.repairAnimDuration;
       const progress = 1 - ratio;
       const envelope = Math.min(1, progress * 5) * Math.min(1, ratio * 2.4);
       const scanX = -22 + progress * 46;
 
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      if (this.effectiveQuality === 'high') {
+        ctx.globalCompositeOperation = 'lighter';
+      }
       const hullSweep = ctx.createLinearGradient(scanX - 10, 0, scanX + 10, 0);
       hullSweep.addColorStop(0, 'rgba(56, 189, 248, 0)');
       hullSweep.addColorStop(0.5, `rgba(156, 242, 255, ${(0.62 * envelope).toFixed(3)})`);
@@ -4489,23 +4952,32 @@ export class SolarisEngine {
       halfWidth: number,
       outerColor: string,
       coreColor: string,
-      glowColor: string
+      glowColor: string,
+      glowAlpha: number
     ) => {
-      // Soft thruster exhaust halo
-      const halo = ctx.createRadialGradient(
-        nozzleX - length * 0.25,
-        nozzleY,
-        1,
-        nozzleX - length * 0.25,
-        nozzleY,
-        length * 0.85
-      );
-      halo.addColorStop(0, glowColor);
-      halo.addColorStop(1, 'rgba(11, 19, 32, 0)');
-      ctx.fillStyle = halo;
-      ctx.beginPath();
-      ctx.arc(nozzleX - length * 0.25, nozzleY, length * 0.85, 0, Math.PI * 2);
-      ctx.fill();
+      // Soft thruster exhaust halo (high: cached glow sprite, medium: simple translucent circle, low: skipped)
+      if (this.effectiveQuality === 'high') {
+        const haloR = length * 0.85;
+        const glowSprite = this.getGlowSprite(glowColor, haloR);
+        const prevAlpha = ctx.globalAlpha;
+        ctx.globalAlpha = prevAlpha * glowAlpha;
+        ctx.drawImage(
+          glowSprite,
+          nozzleX - length * 0.25 - haloR,
+          nozzleY - haloR,
+          haloR * 2,
+          haloR * 2
+        );
+        ctx.globalAlpha = prevAlpha;
+      } else if (this.effectiveQuality === 'medium') {
+        const prevAlpha = ctx.globalAlpha;
+        ctx.globalAlpha = prevAlpha * glowAlpha;
+        ctx.fillStyle = glowColor;
+        ctx.beginPath();
+        ctx.arc(nozzleX - length * 0.25, nozzleY, length * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = prevAlpha;
+      }
 
       // Outer plasma cone
       ctx.fillStyle = outerColor;
@@ -4532,16 +5004,16 @@ export class SolarisEngine {
     if (e.type === 'STRIKER') {
       const nozzleX = -drawSize * 0.34;
       const mainLen = (15 * boost) * flicker;
-      drawPlume(nozzleX, 0, mainLen, 4.6, PALETTE.coral, PALETTE.ivory, 'rgba(232, 93, 74, 0.42)');
+      drawPlume(nozzleX, 0, mainLen, 4.6, PALETTE.coral, PALETTE.ivory, PALETTE.coral, 0.42);
       // Twin side stabilizer vents
-      drawPlume(nozzleX + 4, -drawSize * 0.17, mainLen * 0.55, 2.4, PALETTE.coralBright, PALETTE.ivory, 'rgba(255, 123, 102, 0.28)');
-      drawPlume(nozzleX + 4, drawSize * 0.17, mainLen * 0.55, 2.4, PALETTE.coralBright, PALETTE.ivory, 'rgba(255, 123, 102, 0.28)');
+      drawPlume(nozzleX + 4, -drawSize * 0.17, mainLen * 0.55, 2.4, PALETTE.coralBright, PALETTE.ivory, PALETTE.coralBright, 0.28);
+      drawPlume(nozzleX + 4, drawSize * 0.17, mainLen * 0.55, 2.4, PALETTE.coralBright, PALETTE.ivory, PALETTE.coralBright, 0.28);
     } else if (e.type === 'BASTION') {
       const nozzleX = -drawSize * 0.35;
       const len = (14 * boost) * (0.9 + 0.1 * Math.sin(this.ambientTime * 26 + e.id));
       const offsetY = drawSize * 0.16;
-      drawPlume(nozzleX, -offsetY, len, 4.8, PALETTE.brass, PALETTE.ivory, 'rgba(232, 184, 75, 0.38)');
-      drawPlume(nozzleX, offsetY, len, 4.8, PALETTE.brass, PALETTE.ivory, 'rgba(232, 184, 75, 0.38)');
+      drawPlume(nozzleX, -offsetY, len, 4.8, PALETTE.brass, PALETTE.ivory, PALETTE.brass, 0.38);
+      drawPlume(nozzleX, offsetY, len, 4.8, PALETTE.brass, PALETTE.ivory, PALETTE.brass, 0.38);
 
       // Astrolabic engine stabilizer pulse ring behind Bastion
       const ringPulse = (this.ambientTime * 1.8 + e.id * 0.3) % 1;
@@ -4553,17 +5025,17 @@ export class SolarisEngine {
     } else if (e.type === 'SPLITTER') {
       const nozzleX = -drawSize * 0.34;
       const len = (12.5 * boost) * flicker;
-      drawPlume(nozzleX, 0, len * 1.1, 3.6, PALETTE.teal, PALETTE.ivory, 'rgba(62, 193, 176, 0.4)');
-      drawPlume(nozzleX + 3, -drawSize * 0.18, len * 0.75, 2.5, PALETTE.teal, PALETTE.ivory, 'rgba(62, 193, 176, 0.3)');
-      drawPlume(nozzleX + 3, drawSize * 0.18, len * 0.75, 2.5, PALETTE.teal, PALETTE.ivory, 'rgba(62, 193, 176, 0.3)');
+      drawPlume(nozzleX, 0, len * 1.1, 3.6, PALETTE.teal, PALETTE.ivory, PALETTE.teal, 0.4);
+      drawPlume(nozzleX + 3, -drawSize * 0.18, len * 0.75, 2.5, PALETTE.teal, PALETTE.ivory, PALETTE.teal, 0.3);
+      drawPlume(nozzleX + 3, drawSize * 0.18, len * 0.75, 2.5, PALETTE.teal, PALETTE.ivory, PALETTE.teal, 0.3);
     } else {
       // SCOUT & MINI_SCOUT twin amber ion thrusters
       const nozzleX = -drawSize * 0.33;
       const len = (e.type === 'MINI_SCOUT' ? 8.5 : 12) * boost * flicker;
       const halfW = e.type === 'MINI_SCOUT' ? 2.2 : 3.1;
       const offsetY = drawSize * 0.13;
-      drawPlume(nozzleX, -offsetY, len, halfW, PALETTE.brass, PALETTE.ivory, 'rgba(232, 184, 75, 0.34)');
-      drawPlume(nozzleX, offsetY, len, halfW, PALETTE.brass, PALETTE.ivory, 'rgba(232, 184, 75, 0.34)');
+      drawPlume(nozzleX, -offsetY, len, halfW, PALETTE.brass, PALETTE.ivory, PALETTE.brass, 0.34);
+      drawPlume(nozzleX, offsetY, len, halfW, PALETTE.brass, PALETTE.ivory, PALETTE.brass, 0.34);
     }
 
     ctx.restore();
@@ -4586,19 +5058,21 @@ export class SolarisEngine {
         ctx.roundRect(-3, -1.2, 9, 2.4, 1.2);
         ctx.fill();
       } else {
-        if (b.radius >= 10) {
+        if (b.radius >= 10 && this.effectiveQuality !== 'low') {
           const pulse = 1 + Math.sin(this.ambientTime * 11 + b.x * 0.04) * 0.09;
           const glowRadius = b.radius * 2 * pulse;
           ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
-          const grad = ctx.createRadialGradient(0, 0, b.radius * 0.25, 0, 0, glowRadius);
-          grad.addColorStop(0, 'rgba(255, 123, 102, 0.58)');
-          grad.addColorStop(0.55, 'rgba(232, 93, 74, 0.24)');
-          grad.addColorStop(1, 'rgba(232, 93, 74, 0)');
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
-          ctx.fill();
+          if (this.effectiveQuality === 'high') {
+            ctx.globalCompositeOperation = 'lighter';
+            const glowSprite = this.getGlowSprite(PALETTE.coralBright, glowRadius);
+            ctx.globalAlpha = 0.58;
+            ctx.drawImage(glowSprite, -glowRadius, -glowRadius, glowRadius * 2, glowRadius * 2);
+          } else {
+            ctx.fillStyle = 'rgba(255, 123, 102, 0.24)';
+            ctx.beginPath();
+            ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
+            ctx.fill();
+          }
           ctx.restore();
         }
 
@@ -4632,15 +5106,21 @@ export class SolarisEngine {
       ctx.globalAlpha = alpha;
 
       if (s.kind === 'repair') {
-        const pulse = 1 + Math.sin(this.ambientTime * 7 + s.x * 0.05) * 0.14;
-        const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 17 * pulse);
-        glow.addColorStop(0, 'rgba(156, 242, 255, 0.72)');
-        glow.addColorStop(0.55, 'rgba(56, 189, 248, 0.32)');
-        glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
-        ctx.fillStyle = glow;
-        ctx.beginPath();
-        ctx.arc(0, 0, 17 * pulse, 0, Math.PI * 2);
-        ctx.fill();
+        if (this.effectiveQuality !== 'low') {
+          const pulse = 1 + Math.sin(this.ambientTime * 7 + s.x * 0.05) * 0.14;
+          const glowR = 17 * pulse;
+          if (this.effectiveQuality === 'high') {
+            const glowSprite = this.getGlowSprite('#7AE4FF', glowR);
+            ctx.globalAlpha = alpha * 0.72;
+            ctx.drawImage(glowSprite, -glowR, -glowR, glowR * 2, glowR * 2);
+            ctx.globalAlpha = alpha;
+          } else {
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+            ctx.beginPath();
+            ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
 
         // Outer rotating astrolabe cyan & brass ring
         ctx.save();
@@ -4697,7 +5177,7 @@ export class SolarisEngine {
       ctx.arc(0, 0, s.radius, 0, Math.PI * 2);
       ctx.stroke();
 
-      if (s.astrolabe) {
+      if (s.astrolabe && this.effectiveQuality !== 'low') {
         ctx.rotate(s.rotation);
         // Inner dashed astrolabe meridian ring
         ctx.lineWidth = Math.max(0.6, s.lineWidth * 0.55 * alpha);
@@ -4837,11 +5317,7 @@ export class SolarisEngine {
         : e.type === 'SPLITTER'
           ? PALETTE.teal
           : PALETTE.brass;
-      const glowRgba = isStriker
-        ? `rgba(255, 123, 102, ${(0.22 + proximity * 0.28) * pulse})`
-        : e.type === 'SPLITTER'
-          ? `rgba(62, 193, 176, ${(0.2 + proximity * 0.24) * pulse})`
-          : `rgba(232, 184, 75, ${(0.2 + proximity * 0.24) * pulse})`;
+      const glowAlpha = (isStriker ? 0.22 + proximity * 0.28 : 0.2 + proximity * 0.24) * pulse;
 
       const scale = (isHeavy ? 1.18 : 0.92) + proximity * 0.28;
       const alpha = (0.48 + proximity * 0.5) * pulse;
@@ -4850,15 +5326,11 @@ export class SolarisEngine {
       ctx.translate(ix, iy);
       ctx.rotate(angle);
 
-      // 1. Subtle peripheral edge warning glow
+      // 1. Subtle peripheral edge warning glow (cached sprite)
       const glowRadius = 22 * scale;
-      const glow = ctx.createRadialGradient(4, 0, 2, 4, 0, glowRadius);
-      glow.addColorStop(0, glowRgba);
-      glow.addColorStop(1, 'rgba(11, 19, 32, 0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(4, 0, glowRadius, 0, Math.PI * 2);
-      ctx.fill();
+      const glowSprite = this.getGlowSprite(accent, glowRadius);
+      ctx.globalAlpha = glowAlpha;
+      ctx.drawImage(glowSprite, 4 - glowRadius, -glowRadius, glowRadius * 2, glowRadius * 2);
 
       ctx.globalAlpha = Math.min(1, alpha);
 
@@ -4933,14 +5405,15 @@ export class SolarisEngine {
 
     ctx.save();
 
-    // 1. Soft outer lens glow
-    const halo = ctx.createRadialGradient(bx, by, lensR * 0.7, bx, by, lensR * 1.55);
-    halo.addColorStop(0, p.overdriveTimer > 0 ? 'rgba(255, 123, 102, 0.34)' : 'rgba(232, 184, 75, 0.3)');
-    halo.addColorStop(1, 'rgba(11, 19, 32, 0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(bx, by, lensR * 1.55, 0, Math.PI * 2);
-    ctx.fill();
+    // 1. Soft outer lens glow (cached sprite)
+    const haloR = lensR * 1.55;
+    const haloSprite = this.getGlowSprite(
+      p.overdriveTimer > 0 ? PALETTE.coralBright : PALETTE.brass,
+      haloR
+    );
+    ctx.globalAlpha = p.overdriveTimer > 0 ? 0.34 : 0.3;
+    ctx.drawImage(haloSprite, bx - haloR, by - haloR, haloR * 2, haloR * 2);
+    ctx.globalAlpha = 1;
 
     // 2. Clipped live miniature viewport showing Solaris & nearby threats/shots
     ctx.save();
@@ -5542,7 +6015,8 @@ export class SolarisEngine {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       ctx.translate(vpX, vpY);
-      const beamCount = 28;
+      const beamCount =
+        this.effectiveQuality === 'low' ? 10 : this.effectiveQuality === 'medium' ? 18 : 28;
       const coneSpan = 0.32 + (Math.PI - 0.32) * orbit;
       for (let i = 0; i < beamCount; i++) {
         const normalized = coneSpan >= Math.PI * 0.95 ? (i / beamCount) * 2 - 1 : (i / (beamCount - 1)) * 2 - 1;
@@ -5575,7 +6049,8 @@ export class SolarisEngine {
       }
 
       // 3. Expanding volumetric nebula rings sweeping past camera
-      const cloudWaves = 6;
+      const cloudWaves =
+        this.effectiveQuality === 'low' ? 2 : this.effectiveQuality === 'medium' ? 4 : 6;
       for (let i = 0; i < cloudWaves; i++) {
         const speed = t < 1.75 ? 0.48 : 1.05;
         const progress = (t * speed + i / cloudWaves) % 1;
@@ -5597,26 +6072,37 @@ export class SolarisEngine {
       ctx.restore();
 
       // 4. Warp core glow at tunnel mouth
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const coreR = minDim * (0.48 - orbit * 0.14 + launchRaw * 0.18);
-      const coreGrad = ctx.createRadialGradient(glowOriginX, glowOriginY, 0, glowOriginX, glowOriginY, coreR);
-      coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
-      coreGrad.addColorStop(0.24, 'rgba(255, 248, 232, 0.78)');
-      coreGrad.addColorStop(0.54, 'rgba(246, 178, 255, 0.36)');
-      coreGrad.addColorStop(1, 'rgba(232, 184, 75, 0)');
-      ctx.fillStyle = coreGrad;
-      ctx.beginPath();
-      ctx.arc(glowOriginX, glowOriginY, coreR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      if (this.effectiveQuality !== 'low') {
+        ctx.save();
+        const coreR = minDim * (0.48 - orbit * 0.14 + launchRaw * 0.18);
+        if (this.effectiveQuality === 'high') {
+          ctx.globalCompositeOperation = 'lighter';
+          const coreGrad = ctx.createRadialGradient(glowOriginX, glowOriginY, 0, glowOriginX, glowOriginY, coreR);
+          coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+          coreGrad.addColorStop(0.24, 'rgba(255, 248, 232, 0.78)');
+          coreGrad.addColorStop(0.54, 'rgba(246, 178, 255, 0.36)');
+          coreGrad.addColorStop(1, 'rgba(232, 184, 75, 0)');
+          ctx.fillStyle = coreGrad;
+        } else {
+          ctx.fillStyle = 'rgba(255, 242, 224, 0.28)';
+        }
+        ctx.beginPath();
+        ctx.arc(glowOriginX, glowOriginY, coreR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
 
-      // 5. Radial hyperspace streaks sweeping from side fan into full 360 tunnel
+      // 5. Radial hyperspace streaks sweeping from side fan into full 360 tunnel (100% / 70% / 40%)
+      const cutsceneStreakRatio =
+        this.effectiveQuality === 'low' ? 0.4 : this.effectiveQuality === 'medium' ? 0.7 : 1;
+      const cutsceneStreakLimit = Math.max(1, Math.round(this.warpStreaks.length * cutsceneStreakRatio));
       const drawTunnelStreaks = (foregroundPass: boolean) => {
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
+        if (this.effectiveQuality === 'high') {
+          ctx.globalCompositeOperation = 'lighter';
+        }
         ctx.lineCap = 'round';
-        for (let i = 0; i < this.warpStreaks.length; i++) {
+        for (let i = 0; i < cutsceneStreakLimit; i++) {
           const ws = this.warpStreaks[i];
           if (ws.foreground !== foregroundPass) continue;
           const progress = 1 - ws.z;
@@ -5874,16 +6360,23 @@ export class SolarisEngine {
       const riftR = minDim * (0.14 + Math.sin((1 - riftLife) * Math.PI) * 0.08) * riftLife;
       if (riftR > 2) {
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        const rGrad = ctx.createRadialGradient(rx, ry, 0, rx, ry, riftR * 2.2);
-        rGrad.addColorStop(0, `rgba(255, 252, 245, ${(riftLife * 0.9).toFixed(2)})`);
-        rGrad.addColorStop(0.35, `rgba(232, 136, 255, ${(riftLife * 0.65).toFixed(2)})`);
-        rGrad.addColorStop(0.7, `rgba(232, 184, 75, ${(riftLife * 0.35).toFixed(2)})`);
-        rGrad.addColorStop(1, 'rgba(11, 19, 32, 0)');
-        ctx.fillStyle = rGrad;
-        ctx.beginPath();
-        ctx.arc(rx, ry, riftR * 2.2, 0, Math.PI * 2);
-        ctx.fill();
+        if (this.effectiveQuality === 'high') {
+          ctx.globalCompositeOperation = 'lighter';
+          const rGrad = ctx.createRadialGradient(rx, ry, 0, rx, ry, riftR * 2.2);
+          rGrad.addColorStop(0, `rgba(255, 252, 245, ${(riftLife * 0.9).toFixed(2)})`);
+          rGrad.addColorStop(0.35, `rgba(232, 136, 255, ${(riftLife * 0.65).toFixed(2)})`);
+          rGrad.addColorStop(0.7, `rgba(232, 184, 75, ${(riftLife * 0.35).toFixed(2)})`);
+          rGrad.addColorStop(1, 'rgba(11, 19, 32, 0)');
+          ctx.fillStyle = rGrad;
+          ctx.beginPath();
+          ctx.arc(rx, ry, riftR * 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (this.effectiveQuality === 'medium') {
+          ctx.fillStyle = `rgba(232, 136, 255, ${(riftLife * 0.25).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(rx, ry, riftR * 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         ctx.strokeStyle = `rgba(246, 211, 121, ${(riftLife * 0.8).toFixed(2)})`;
         ctx.lineWidth = 2.2;
@@ -6036,16 +6529,23 @@ export class SolarisEngine {
       const flicker = 0.88 + 0.12 * Math.sin(this.ambientTime * 52 + nozzle.x);
       const glowR = radius * (1.85 + heat * 1.4) * flicker;
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const grad = ctx.createRadialGradient(nozzle.x, nozzle.y, 0, nozzle.x, nozzle.y, glowR);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-      grad.addColorStop(0.28, 'rgba(130, 238, 255, 0.86)');
-      grad.addColorStop(0.58, 'rgba(232, 184, 75, 0.56)');
-      grad.addColorStop(1, 'rgba(232, 136, 255, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(nozzle.x, nozzle.y, glowR, 0, Math.PI * 2);
-      ctx.fill();
+      if (this.effectiveQuality === 'high') {
+        ctx.globalCompositeOperation = 'lighter';
+        const grad = ctx.createRadialGradient(nozzle.x, nozzle.y, 0, nozzle.x, nozzle.y, glowR);
+        grad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+        grad.addColorStop(0.28, 'rgba(130, 238, 255, 0.86)');
+        grad.addColorStop(0.58, 'rgba(232, 184, 75, 0.56)');
+        grad.addColorStop(1, 'rgba(232, 136, 255, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(nozzle.x, nozzle.y, glowR, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (this.effectiveQuality === 'medium') {
+        ctx.fillStyle = 'rgba(232, 184, 75, 0.45)';
+        ctx.beginPath();
+        ctx.arc(nozzle.x, nozzle.y, glowR * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       ctx.fillStyle = '#FFFDF7';
       ctx.beginPath();

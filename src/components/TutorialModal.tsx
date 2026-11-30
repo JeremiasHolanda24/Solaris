@@ -5,6 +5,7 @@ import {
   formatBindingPair,
   formatMovementLabel,
 } from '../game/types';
+import { useI18n } from '../i18n';
 
 interface TutorialModalProps {
   open: boolean;
@@ -25,14 +26,18 @@ export function TutorialModal({
   onConfirm,
   onHover,
 }: TutorialModalProps) {
+  const { lang, t } = useI18n();
+
   if (!open) return null;
 
   const { mobileControls, keyboardControls } = gameplaySettings;
-  const moveSide = mobileControls.movePos.x < 0.5 ? 'esquerda' : 'direita';
-  const aimSide = mobileControls.aimPos.x < 0.5 ? 'esquerda' : 'direita';
-  const moveKeysLabel = formatMovementLabel(keyboardControls);
-  const shootKeysLabel = formatBindingPair(keyboardControls.shoot);
-  const dashKeysLabel = formatBindingPair(keyboardControls.dash);
+  const moveSide =
+    mobileControls.movePos.x < 0.5 ? t('side.leftLower') : t('side.rightLower');
+  const aimSide =
+    mobileControls.aimPos.x < 0.5 ? t('side.leftLower') : t('side.rightLower');
+  const moveKeysLabel = formatMovementLabel(keyboardControls, lang);
+  const shootKeysLabel = formatBindingPair(keyboardControls.shoot, lang);
+  const dashKeysLabel = formatBindingPair(keyboardControls.dash, lang);
 
   return (
     <div
@@ -50,12 +55,10 @@ export function TutorialModal({
                 id="tutorial-modal-title"
                 className="font-display text-base sm:text-lg font-semibold tracking-[0.14em] text-[#E8B84B]"
               >
-                CONTROLES DA SONDA SOLARIS
+                {t('tutorial.title')}
               </h2>
               <p className="mt-0.5 text-[11px] sm:text-xs text-[#F4EFE6]/65">
-                {isTouch
-                  ? 'Chegada à zona de combate · Controles táteis ativos'
-                  : 'Chegada à zona de combate · Teclado e Mouse'}
+                {isTouch ? t('tutorial.subtitleTouch') : t('tutorial.subtitleDesktop')}
               </p>
             </div>
           </div>
@@ -67,11 +70,13 @@ export function TutorialModal({
             <div className="flex items-start gap-2.5 rounded-md border border-[#E8B84B]/20 bg-[#0B1320]/65 p-3">
               <Move className="mt-0.5 h-4 w-4 shrink-0 text-[#E8B84B]" aria-hidden="true" />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#F4EFE6]">Mover a Nave</div>
+                <div className="text-xs font-semibold text-[#F4EFE6]">
+                  {t('tutorial.moveTitle')}
+                </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-[#F4EFE6]/70">
                   {isTouch
-                    ? `Arraste o polegar na metade ${moveSide} da tela para pilotar.`
-                    : `Use ${moveKeysLabel} para manobrar pela arena.`}
+                    ? t('tutorial.moveTouch', { side: moveSide })
+                    : t('tutorial.moveDesktop', { keys: moveKeysLabel })}
                 </p>
               </div>
             </div>
@@ -79,11 +84,13 @@ export function TutorialModal({
             <div className="flex items-start gap-2.5 rounded-md border border-[#E8B84B]/20 bg-[#0B1320]/65 p-3">
               <Crosshair className="mt-0.5 h-4 w-4 shrink-0 text-[#E8B84B]" aria-hidden="true" />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#F4EFE6]">Mirar e Disparar</div>
+                <div className="text-xs font-semibold text-[#F4EFE6]">
+                  {t('tutorial.aimTitle')}
+                </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-[#F4EFE6]/70">
                   {isTouch
-                    ? `Arraste na metade ${aimSide} para mirar e atirar automaticamente.`
-                    : `Mire com o Mouse e segure ${shootKeysLabel} para disparar.`}
+                    ? t('tutorial.aimTouch', { side: aimSide })
+                    : t('tutorial.aimDesktop', { keys: shootKeysLabel })}
                 </p>
               </div>
             </div>
@@ -91,11 +98,13 @@ export function TutorialModal({
             <div className="flex items-start gap-2.5 rounded-md border border-[#E8B84B]/20 bg-[#0B1320]/65 p-3">
               <Zap className="mt-0.5 h-4 w-4 shrink-0 text-[#E8B84B]" aria-hidden="true" />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#F4EFE6]">Impulso (Esquiva)</div>
+                <div className="text-xs font-semibold text-[#F4EFE6]">
+                  {t('tutorial.dashTitle')}
+                </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-[#F4EFE6]/70">
                   {isTouch
-                    ? 'Toque no botão Impulso para atravessar ataques com invulnerabilidade.'
-                    : `Pressione ${dashKeysLabel} para esquivar com invulnerabilidade.`}
+                    ? t('tutorial.dashTouch')
+                    : t('tutorial.dashDesktop', { keys: dashKeysLabel })}
                 </p>
               </div>
             </div>
@@ -104,11 +113,11 @@ export function TutorialModal({
               <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#E8B84B]" aria-hidden="true" />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-[#F4EFE6]">
-                  <span>Sobrecarga & Reparo</span>
+                  <span>{t('tutorial.overdriveTitle')}</span>
                   <ShieldPlus className="h-3.5 w-3.5 text-[#7AE4FF]" aria-hidden="true" />
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-[#F4EFE6]/70">
-                  Centelhas douradas carregam a Sobrecarga; núcleos azul-ciano raros reparam o casco.
+                  {t('tutorial.overdriveDesc')}
                 </p>
               </div>
             </div>
@@ -138,7 +147,7 @@ export function TutorialModal({
               <Check className="h-3 w-3 stroke-[3]" />
             </span>
             <span className="text-xs font-medium text-[#F4EFE6]/90">
-              Desativar tutorial (não mostrar novamente nas próximas partidas)
+              {t('tutorial.disableFuture')}
             </span>
           </button>
         </div>
@@ -151,7 +160,7 @@ export function TutorialModal({
             onMouseEnter={onHover}
             className="inline-flex h-10 w-full sm:w-auto items-center justify-center rounded-md bg-[#E8B84B] px-6 text-xs sm:text-sm font-semibold tracking-wide text-[#0B1320] transition-colors hover:bg-[#F3C966] cursor-pointer"
           >
-            Iniciar Combate
+            {t('tutorial.startCombat')}
           </button>
         </div>
       </div>

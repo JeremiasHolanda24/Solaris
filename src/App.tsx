@@ -3,26 +3,38 @@ import {
   ArrowLeft,
   BookOpen,
   Maximize2,
-  Pause,
   Play,
   RotateCcw,
   RotateCw,
   Settings,
   Smartphone,
-  Zap,
 } from 'lucide-react';
 import { CockpitDamageOverlay } from './components/CockpitDamageOverlay';
+import {
+  HudActionButtons,
+  MobileControlsHud,
+  ScoreComboHud,
+  ShieldsHullHud,
+  WaveBannerHud,
+  WaveOverdriveHud,
+} from './components/GameHud';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleLockup } from './components/TitleLockup';
 import { TutorialModal } from './components/TutorialModal';
-import { LORE_ENTRIES } from './data/lore';
+import { LORE_ENTRIES, getLoreText } from './data/lore';
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS, GameAudio } from './game/audio';
 import { SolarisEngine } from './game/engine';
 import {
   DEFAULT_GAMEPLAY_SETTINGS,
+  DEFAULT_GRAPHICS_SETTINGS,
   DEFAULT_KEYBOARD_CONTROL_SETTINGS,
   DEFAULT_MOBILE_CONTROL_SETTINGS,
+  EffectiveQuality,
+  FpsLimit,
+  FpsSample,
   GameplaySettings,
+  GraphicsQuality,
+  GraphicsSettings,
   HudSnapshot,
   KeyBindingSlot,
   KeyboardControlSettings,
@@ -31,12 +43,14 @@ import {
   formatBindingPair,
   formatMovementLabel,
 } from './game/types';
+import { useI18n } from './i18n';
 
 export type GameplaySettingsPatch = Partial<
-  Omit<GameplaySettings, 'mobileControls' | 'keyboardControls'>
+  Omit<GameplaySettings, 'mobileControls' | 'keyboardControls' | 'graphics'>
 > & {
   mobileControls?: Partial<MobileControlSettings>;
   keyboardControls?: Partial<KeyboardControlSettings>;
+  graphics?: Partial<GraphicsSettings>;
 };
 
 const GAMEPLAY_SETTINGS_KEY = 'solaris_gameplay_settings_v1';
@@ -65,6 +79,14 @@ function sanitizeKeySlot(raw: unknown, fallback: KeyBindingSlot): KeyBindingSlot
   };
 }
 
+function sanitizeGraphicsQuality(raw: unknown, fallback: GraphicsQuality): GraphicsQuality {
+  return raw === 'auto' || raw === 'high' || raw === 'medium' || raw === 'low' ? raw : fallback;
+}
+
+function sanitizeFpsLimit(raw: unknown, fallback: FpsLimit): FpsLimit {
+  return raw === 0 || raw === 60 || raw === 30 ? raw : fallback;
+}
+
 function cloneDefaultGameplaySettings(): GameplaySettings {
   return {
     screenShake: DEFAULT_GAMEPLAY_SETTINGS.screenShake,
@@ -90,6 +112,7 @@ function cloneDefaultGameplaySettings(): GameplaySettings {
       pause: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.pause },
       mute: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.mute },
     },
+    graphics: { ...DEFAULT_GRAPHICS_SETTINGS },
   };
 }
 
@@ -109,9 +132,11 @@ function loadGameplaySettings(): GameplaySettings {
     const parsed = JSON.parse(raw) as Partial<GameplaySettings> & {
       mobileControls?: Partial<MobileControlSettings>;
       keyboardControls?: Partial<KeyboardControlSettings>;
+      graphics?: Partial<GraphicsSettings>;
     };
     const rawMobile = parsed.mobileControls;
     const rawKb = parsed.keyboardControls;
+    const rawGraphics = parsed.graphics;
 
     return {
       screenShake: clampRange(parsed.screenShake, 0, 1, defaults.screenShake),
@@ -156,6 +181,14 @@ function loadGameplaySettings(): GameplaySettings {
         pause: sanitizeKeySlot(rawKb?.pause, defaults.keyboardControls.pause),
         mute: sanitizeKeySlot(rawKb?.mute, defaults.keyboardControls.mute),
       },
+      graphics: {
+        quality: sanitizeGraphicsQuality(rawGraphics?.quality, defaults.graphics.quality),
+        fpsLimit: sanitizeFpsLimit(rawGraphics?.fpsLimit, defaults.graphics.fpsLimit),
+        showFps:
+          typeof rawGraphics?.showFps === 'boolean'
+            ? rawGraphics.showFps
+            : defaults.graphics.showFps,
+      },
     };
   } catch {
     return defaults;
@@ -185,6 +218,31 @@ const INITIAL_HUD: HudSnapshot = {
   hullHealProgress: 0,
 };
 
+function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
+  return (
+    a.state === b.state &&
+    a.score === b.score &&
+    a.highScore === b.highScore &&
+    a.combo === b.combo &&
+    a.comboTimerRatio === b.comboTimerRatio &&
+    a.wave === b.wave &&
+    a.hp === b.hp &&
+    a.maxHp === b.maxHp &&
+    a.overdriveRatio === b.overdriveRatio &&
+    a.overdriveActive === b.overdriveActive &&
+    a.dashReadyRatio === b.dashReadyRatio &&
+    a.kills === b.kills &&
+    a.maxCombo === b.maxCombo &&
+    a.waveBanner === b.waveBanner &&
+    a.newRecord === b.newRecord &&
+    a.damageFlashRatio === b.damageFlashRatio &&
+    a.damagePulseId === b.damagePulseId &&
+    a.repairAnimRatio === b.repairAnimRatio &&
+    a.repairPulseId === b.repairPulseId &&
+    a.hullHealProgress === b.hullHealProgress
+  );
+}
+
 function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -212,6 +270,10 @@ function checkNeedsLandscape(): boolean {
 }
 
 export default function App() {
+  const { lang, numberLocale, t } = useI18n();
+  const langRef = useRef(lang);
+  langRef.current = lang;
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<SolarisEngine | null>(null);
   const audioRef = useRef<GameAudio | null>(null);
@@ -220,6 +282,11 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(DEFAULT_AUDIO_SETTINGS);
   const [gameplaySettings, setGameplaySettings] = useState<GameplaySettings>(loadGameplaySettings);
+  const [effectiveQuality, setEffectiveQuality] = useState<EffectiveQuality>(() =>
+    gameplaySettings.graphics.quality === 'auto' ? 'high' : gameplaySettings.graphics.quality
+  );
+  const [showAutoQualityToast, setShowAutoQualityToast] = useState(false);
+  const autoQualityToastTimerRef = useRef<number | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const settingsAutoPausedRef = useRef(false);
   const portraitAutoPausedRef = useRef(false);
@@ -233,6 +300,11 @@ export default function App() {
   const [disableFutureTutorial, setDisableFutureTutorial] = useState(false);
   const [tutorialEnabled, setTutorialEnabled] = useState<boolean>(() => !loadTutorialDisabled());
   const tutorialDisabledRef = useRef<boolean>(loadTutorialDisabled());
+  const [fpsSample, setFpsSample] = useState<FpsSample | null>(null);
+  const [isDebugMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('debug') === '1';
+  });
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -247,7 +319,7 @@ export default function App() {
       canvas,
       audio,
       (snapshot) => {
-        setHud(snapshot);
+        setHud((prev) => (hudSnapshotsEqual(prev, snapshot) ? prev : snapshot));
       },
       () => {
         if (!tutorialDisabledRef.current) {
@@ -256,9 +328,28 @@ export default function App() {
           engine.togglePause();
           setShowTutorial(true);
         }
+      },
+      (sample) => {
+        setFpsSample(sample);
+      },
+      (quality, autoReduced) => {
+        setEffectiveQuality(quality);
+        setFpsSample((prev) => (prev ? { ...prev, effectiveQuality: quality } : prev));
+        if (autoReduced) {
+          setShowAutoQualityToast(true);
+          if (autoQualityToastTimerRef.current !== null) {
+            window.clearTimeout(autoQualityToastTimerRef.current);
+          }
+          autoQualityToastTimerRef.current = window.setTimeout(() => {
+            setShowAutoQualityToast(false);
+            autoQualityToastTimerRef.current = null;
+          }, 3000);
+        }
       }
     );
+    engine.setLanguage(langRef.current);
     engine.setGameplaySettings(loadGameplaySettings());
+    engine.setDebugProfiling(isDebugMode);
     engine.setRotated90(false);
     engineRef.current = engine;
     engine.startLoop();
@@ -278,12 +369,20 @@ export default function App() {
       window.removeEventListener('touchstart', onFirstTouch);
       window.removeEventListener('resize', onOrientationOrResize);
       window.removeEventListener('orientationchange', onOrientationOrResize);
+      if (autoQualityToastTimerRef.current !== null) {
+        window.clearTimeout(autoQualityToastTimerRef.current);
+        autoQualityToastTimerRef.current = null;
+      }
       audio.stopPauseHum();
       audio.stopWarningVoice();
       engine.destroy();
       engineRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    engineRef.current?.setLanguage(lang);
+  }, [lang]);
 
   const tryEnterFullscreen = useCallback(async () => {
     try {
@@ -324,7 +423,8 @@ export default function App() {
       partial.offscreenIndicators !== undefined ||
       partial.cockpitDamageFx !== undefined ||
       partial.mobileControls?.fixedSticks !== undefined ||
-      partial.keyboardControls !== undefined
+      partial.keyboardControls !== undefined ||
+      partial.graphics !== undefined
     ) {
       audioRef.current?.playUiClick('tab');
     }
@@ -340,8 +440,19 @@ export default function App() {
           ...prev.keyboardControls,
           ...(partial.keyboardControls ?? {}),
         },
+        graphics: {
+          ...prev.graphics,
+          ...(partial.graphics ?? {}),
+        },
       };
       engineRef.current?.setGameplaySettings(next);
+      if (partial.graphics?.quality !== undefined) {
+        const nextEffective: EffectiveQuality =
+          next.graphics.quality === 'auto' ? 'high' : next.graphics.quality;
+        setEffectiveQuality(nextEffective);
+        setFpsSample((prev) => (prev ? { ...prev, effectiveQuality: nextEffective } : prev));
+        setShowAutoQualityToast(false);
+      }
       try {
         localStorage.setItem(GAMEPLAY_SETTINGS_KEY, JSON.stringify(next));
       } catch {
@@ -369,6 +480,11 @@ export default function App() {
     }
     const nextGameplay = cloneDefaultGameplaySettings();
     setGameplaySettings(nextGameplay);
+    const nextEffective: EffectiveQuality =
+      nextGameplay.graphics.quality === 'auto' ? 'high' : nextGameplay.graphics.quality;
+    setEffectiveQuality(nextEffective);
+    setFpsSample((prev) => (prev ? { ...prev, effectiveQuality: nextEffective } : prev));
+    setShowAutoQualityToast(false);
     engineRef.current?.setGameplaySettings(nextGameplay);
     tutorialDisabledRef.current = false;
     setTutorialEnabled(true);
@@ -591,21 +707,20 @@ export default function App() {
     };
   }, [warningActive, muted, hud.hp]);
 
-  const dashReady = hud.dashReadyRatio >= 0.99;
-  const dashRadius = 29;
-  const dashCircumference = 2 * Math.PI * dashRadius;
-  const dashOffset = dashCircumference * (1 - Math.max(0, Math.min(1, hud.dashReadyRatio)));
-
   const { mobileControls, keyboardControls, hudScale } = gameplaySettings;
-  const moveSideCap = mobileControls.movePos.x < 0.5 ? 'Esquerda' : 'Direita';
-  const aimSideCap = mobileControls.aimPos.x < 0.5 ? 'Esquerda' : 'Direita';
-  const moveSideLower = moveSideCap.toLowerCase();
-  const aimSideLower = aimSideCap.toLowerCase();
-  const desktopHintLine = `${formatMovementLabel(keyboardControls)} Mover · ${formatBindingPair(
-    keyboardControls.shoot
-  )} Disparar · ${formatBindingPair(keyboardControls.dash)} Impulso · ${formatBindingPair(
-    keyboardControls.pause
-  )} Pausar · ${formatBindingPair(keyboardControls.mute)} Som`;
+  const moveSideCap =
+    mobileControls.movePos.x < 0.5 ? t('side.leftCap') : t('side.rightCap');
+  const aimSideCap =
+    mobileControls.aimPos.x < 0.5 ? t('side.leftCap') : t('side.rightCap');
+  const aimSideLower =
+    mobileControls.aimPos.x < 0.5 ? t('side.leftLower') : t('side.rightLower');
+  const desktopHintLine = t('title.hintDesktop', {
+    moveKeys: formatMovementLabel(keyboardControls, lang),
+    shootKeys: formatBindingPair(keyboardControls.shoot, lang),
+    dashKeys: formatBindingPair(keyboardControls.dash, lang),
+    pauseKeys: formatBindingPair(keyboardControls.pause, lang),
+    muteKeys: formatBindingPair(keyboardControls.mute, lang),
+  });
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-[#0B1320]">
@@ -633,7 +748,7 @@ export default function App() {
               type="button"
               onClick={handleOpenSettings}
               onMouseEnter={playHover}
-              aria-label="Configurações"
+              aria-label={t('common.settings')}
               className="group flex h-11 w-11 items-center justify-center rounded-md border border-[#E8B84B]/30 bg-[#0B1320]/75 text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#132035] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer"
             >
               <Settings className="h-5 w-5 transition-transform duration-200 group-hover:rotate-45" />
@@ -645,11 +760,11 @@ export default function App() {
                   audioRef.current?.playUiClick('tab');
                   void tryEnterFullscreen();
                 }}
-                aria-label="Tela cheia"
+                aria-label={t('title.fullscreenAria')}
                 className="flex h-11 items-center gap-1.5 rounded-md border border-[#E8B84B]/30 bg-[#0B1320]/75 px-3 text-xs font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#132035] whitespace-nowrap cursor-pointer"
               >
                 <Maximize2 className="h-3.5 w-3.5" />
-                <span>Tela Cheia</span>
+                <span>{t('title.fullscreen')}</span>
               </button>
             )}
           </div>
@@ -659,7 +774,7 @@ export default function App() {
             <TitleLockup />
 
             <p className="max-w-sm sm:max-w-md text-xs sm:text-base leading-relaxed text-[#F4EFE6]/80">
-              Pilote a sonda Solaris, esquive de investidas inimigas e colete centelhas para ativar a Sobrecarga.
+              {t('title.tagline')}
             </p>
 
             <div className="flex flex-wrap items-center gap-4 sm:gap-6 pt-0.5">
@@ -670,17 +785,17 @@ export default function App() {
                 className="inline-flex h-11 sm:h-12 items-center justify-center gap-3 rounded-md bg-[#E8B84B] px-7 sm:px-8 text-sm font-semibold tracking-wide text-[#0B1320] transition-transform duration-150 hover:bg-[#F3C966] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4EFE6] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Play className="h-4 w-4 fill-current" />
-                Jogar
+                {t('title.play')}
               </button>
 
               {hud.highScore > 0 && (
                 <div className="text-xs sm:text-sm text-[#F4EFE6]/70">
-                  <span>Recorde</span>
+                  <span>{t('title.highScore')}</span>
                   <span aria-hidden="true" className="mx-2 text-[#E8B84B]/50">
                     ·
                   </span>
                   <span className="font-mono font-semibold text-[#E8B84B] tabular-nums">
-                    {hud.highScore.toLocaleString('pt-BR')}
+                    {hud.highScore.toLocaleString(numberLocale)}
                   </span>
                 </div>
               )}
@@ -691,7 +806,7 @@ export default function App() {
           <div className="relative z-10 flex items-center justify-between text-[11px] sm:text-xs text-[#F4EFE6]/65">
             <p className="tracking-wide">
               {isTouch
-                ? `${moveSideCap} Mover · ${aimSideCap} Mirar/Disparar · Botão Impulso`
+                ? t('title.hintTouch', { moveSide: moveSideCap, aimSide: aimSideCap })
                 : desktopHintLine}
             </p>
           </div>
@@ -707,7 +822,7 @@ export default function App() {
             onMouseEnter={playHover}
             className="pointer-events-auto inline-flex h-10 items-center gap-2 rounded-md border border-[#E8B84B]/45 bg-[#0B1320]/80 px-4 text-xs font-medium tracking-wider text-[#F4EFE6]/90 transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#132035] hover:text-[#E8B84B] cursor-pointer"
           >
-            <span>Pular</span>
+            <span>{t('common.skip')}</span>
             <span aria-hidden="true" className="text-[#E8B84B]">
               ››
             </span>
@@ -731,309 +846,62 @@ export default function App() {
         <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6">
           {/* Top Perimeter HUD (3-column grid keeps Wave & Overdrive mathematically centered, never remounted on damage) */}
           <div className="grid grid-cols-3 items-start gap-2 sm:gap-4">
-            {/* Top-Left: Score & Combo */}
-            <div
-              className="justify-self-start flex flex-col gap-1 min-w-0 max-w-full"
-              style={{ zoom: hudScale }}
-            >
-              <div className="flex items-baseline gap-2 sm:gap-3 min-w-0 max-w-full">
-                <span className="font-mono text-xl sm:text-3xl font-semibold tracking-tight text-[#F4EFE6] tabular-nums truncate">
-                  {hud.score.toLocaleString('pt-BR')}
-                </span>
-                {hud.combo > 1 && (
-                  <span className="shrink-0 font-mono text-xs sm:text-sm font-semibold text-[#E8B84B] tabular-nums">
-                    x{hud.combo}
-                  </span>
-                )}
-              </div>
+            <ScoreComboHud
+              score={hud.score}
+              combo={hud.combo}
+              comboTimerRatio={hud.comboTimerRatio}
+              highScore={hud.highScore}
+              hudScale={hudScale}
+            />
 
-              <div className="h-0.5 w-20 sm:w-28 max-w-full overflow-hidden bg-[#F4EFE6]/10">
-                <div
-                  className="h-full origin-left bg-[#E8B84B] transition-transform duration-75"
-                  style={{ transform: `scaleX(${hud.comboTimerRatio})` }}
-                />
-              </div>
-
-              {hud.highScore > 0 && (
-                <div className="hidden sm:block max-w-full truncate text-xs text-[#F4EFE6]/55 tabular-nums">
-                  Recorde {hud.highScore.toLocaleString('pt-BR')}
-                </div>
-              )}
-            </div>
-
-            {/* Top-Center: Wave & Overdrive */}
-            <div
-              className="justify-self-center flex flex-col items-center gap-1 sm:gap-1.5 min-w-0 max-w-full"
-              style={{ zoom: hudScale }}
-            >
-              <div className="flex items-center justify-center gap-1.5 sm:gap-2 max-w-full min-w-0 text-[11px] sm:text-xs font-medium tracking-wide text-[#F4EFE6]/85 whitespace-nowrap">
-                <span className="shrink-0 font-display text-xs sm:text-sm text-[#E8B84B]">
-                  Onda {hud.wave}
-                </span>
-                <span aria-hidden="true" className="hidden sm:inline shrink-0 text-[#E8B84B]/40">
-                  ·
-                </span>
-                <span
-                  className={`hidden sm:inline min-w-0 truncate ${
-                    hud.overdriveActive ? 'text-[#FF7B66] font-semibold' : 'text-[#F4EFE6]/65'
-                  }`}
-                >
-                  {hud.overdriveActive ? 'Sobrecarga Ativa' : 'Sobrecarga'}
-                </span>
-              </div>
-              <div
-                className={`h-1.5 w-24 sm:w-44 max-w-full overflow-hidden rounded-xs bg-[#132035] border ${
-                  hud.overdriveActive ? 'border-[#FF7B66]/70' : 'border-[#E8B84B]/25'
-                }`}
-              >
-                <div
-                  className={`h-full origin-left transition-transform duration-100 ${
-                    hud.overdriveActive ? 'bg-[#FF7B66]' : 'bg-[#E8B84B]'
-                  }`}
-                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, hud.overdriveRatio))})` }}
-                />
-              </div>
-              {warningActive && (
-                <div
-                  role="status"
-                  className={`mt-0.5 flex items-center justify-center gap-1.5 max-w-full min-w-0 font-mono text-[10px] sm:text-[11px] font-semibold tracking-wider whitespace-nowrap ${
-                    hud.hp === 1
-                      ? 'text-[#FF6B5A] animate-warning-pulse-fast'
-                      : 'text-[#FFB347] animate-warning-pulse-slow'
-                  }`}
-                >
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      hud.hp === 1 ? 'bg-[#FF4B3A]' : 'bg-[#FF9F43]'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 truncate">
-                    {hud.hp === 1 ? 'WARNING · CASCO CRÍTICO' : 'CAUTION · CASCO BAIXO'}
-                  </span>
-                </div>
-              )}
-            </div>
+            <WaveOverdriveHud
+              wave={hud.wave}
+              overdriveActive={hud.overdriveActive}
+              overdriveRatio={hud.overdriveRatio}
+              warningActive={warningActive}
+              isCriticalHp={hud.hp === 1}
+              hudScale={hudScale}
+            />
 
             {/* Top-Right: Shields + Progressive Repair Indicator + Audio/Pause controls (>= 44px touch targets on mobile) */}
             <div className="justify-self-end flex flex-wrap-reverse items-center justify-end gap-2 sm:gap-3 min-w-0 max-w-full">
-              <div
-                className="flex flex-col items-end gap-1 min-w-0 max-w-full"
-                style={{ zoom: hudScale }}
-              >
-                <div
-                  className="flex items-center gap-1.5 max-w-full"
-                  aria-label={`Escudos: ${hud.hp} de ${hud.maxHp}`}
-                >
-                  <div className="flex items-center gap-1 shrink-0">
-                    {Array.from({ length: hud.maxHp }).map((_, idx) => {
-                      const active = idx < hud.hp;
-                      const flashing = hud.damageFlashRatio > 0.15;
-                      const repairActive = hud.repairAnimRatio > 0.01;
-                      const repairProgress = Math.max(0, Math.min(1, 1 - hud.repairAnimRatio));
-                      const isJustRepaired = repairActive && idx === hud.hp - 1;
-                      const isPartialCharging = !active && idx === hud.hp && hud.hullHealProgress > 0.01;
-                      const clipTop = Math.round((1 - repairProgress) * 14);
-                      const partialClipTop = Math.round((1 - Math.max(0, Math.min(1, hud.hullHealProgress))) * 14);
-                      return (
-                        <svg
-                          key={isJustRepaired ? `${idx}-repair-${hud.repairPulseId}` : idx}
-                          viewBox="0 0 16 16"
-                          className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${
-                            isJustRepaired ? 'animate-hull-diamond-repair' : ''
-                          }`}
-                          aria-hidden="true"
-                        >
-                          {isJustRepaired && (
-                            <defs>
-                              <clipPath id={`repair-fill-${idx}-${hud.repairPulseId}`}>
-                                <rect x="0" y={clipTop} width="16" height={16 - clipTop} />
-                              </clipPath>
-                            </defs>
-                          )}
-                          {isPartialCharging && (
-                            <defs>
-                              <clipPath id={`partial-fill-${idx}`}>
-                                <rect x="0" y={partialClipTop} width="16" height={16 - partialClipTop} />
-                              </clipPath>
-                            </defs>
-                          )}
-                          <polygon
-                            points="8,1 15,8 8,15 1,8"
-                            fill={
-                              isJustRepaired
-                                ? 'rgba(92, 225, 255, 0.24)'
-                                : isPartialCharging
-                                  ? 'rgba(92, 225, 255, 0.14)'
-                                  : active
-                                    ? flashing
-                                      ? '#FF7B66'
-                                      : repairActive
-                                        ? '#7AE4FF'
-                                        : '#E8B84B'
-                                    : 'transparent'
-                            }
-                            stroke={
-                              flashing
-                                ? '#FF7B66'
-                                : isJustRepaired || isPartialCharging || (repairActive && active)
-                                  ? '#7AE4FF'
-                                  : active
-                                    ? '#F4EFE6'
-                                    : 'rgba(244,239,230,0.28)'
-                            }
-                            strokeWidth="1.4"
-                          />
-                          {isJustRepaired && (
-                            <polygon
-                              points="8,1 15,8 8,15 1,8"
-                              fill={repairProgress > 0.8 ? '#E8B84B' : '#5CE1FF'}
-                              clipPath={`url(#repair-fill-${idx}-${hud.repairPulseId})`}
-                            />
-                          )}
-                          {isPartialCharging && (
-                            <polygon
-                              points="8,1 15,8 8,15 1,8"
-                              fill="#5CE1FF"
-                              clipPath={`url(#partial-fill-${idx})`}
-                            />
-                          )}
-                        </svg>
-                      );
-                    })}
-                  </div>
-                  <span
-                    className={`hidden sm:inline shrink-0 font-mono text-xs tabular-nums transition-colors duration-100 ${
-                      hud.damageFlashRatio > 0.15
-                        ? 'text-[#FF7B66] font-semibold'
-                        : hud.repairAnimRatio > 0.01
-                          ? 'text-[#7AE4FF] font-semibold'
-                          : 'text-[#F4EFE6]/75'
-                    }`}
-                  >
-                    {hud.hp}/{hud.maxHp}
-                  </span>
-                </div>
-                {hud.repairAnimRatio > 0.01 && (
-                  <div className="flex items-center gap-1.5 max-w-full min-w-0" role="status">
-                    <span className="min-w-0 truncate font-mono text-[9px] sm:text-[10px] font-semibold tracking-wider text-[#7AE4FF]">
-                      REPARANDO CASCO
-                    </span>
-                    <div className="h-1 w-12 sm:w-16 shrink-0 overflow-hidden rounded-xs bg-[#0E2438] border border-[#5CE1FF]/35">
-                      <div
-                        className="h-full origin-left bg-[#7AE4FF] transition-transform duration-75"
-                        style={{
-                          transform: `scaleX(${Math.max(0.05, Math.min(1, 1 - hud.repairAnimRatio))})`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
+              <ShieldsHullHud
+                hp={hud.hp}
+                maxHp={hud.maxHp}
+                damageFlashRatio={hud.damageFlashRatio}
+                repairAnimRatio={hud.repairAnimRatio}
+                repairPulseId={hud.repairPulseId}
+                hullHealProgress={hud.hullHealProgress}
+                hudScale={hudScale}
+              />
 
-              <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleOpenSettings}
-                  onMouseEnter={playHover}
-                  aria-label="Configurações"
-                  className={`group flex items-center justify-center rounded-md border border-[#E8B84B]/25 bg-[#0B1320]/80 text-[#F4EFE6]/85 transition-colors duration-150 hover:border-[#E8B84B] hover:text-[#E8B84B] cursor-pointer ${
-                    isTouch ? 'h-11 w-11' : 'h-11 w-11 sm:h-9 sm:w-9'
-                  }`}
-                >
-                  <Settings className="h-4 w-4 transition-transform duration-200 group-hover:rotate-45" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleTogglePause}
-                  onMouseEnter={playHover}
-                  aria-label={isPaused ? 'Continuar' : 'Pausar'}
-                  className={`flex items-center justify-center rounded-md border border-[#E8B84B]/25 bg-[#0B1320]/80 text-[#F4EFE6]/85 transition-colors duration-150 hover:border-[#E8B84B] hover:text-[#E8B84B] cursor-pointer ${
-                    isTouch ? 'h-11 w-11' : 'h-11 w-11 sm:h-9 sm:w-9'
-                  }`}
-                >
-                  {isPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-                </button>
-              </div>
+              <HudActionButtons
+                isTouch={isTouch}
+                isPaused={isPaused}
+                onOpenSettings={handleOpenSettings}
+                onTogglePause={handleTogglePause}
+                onHover={playHover}
+              />
             </div>
           </div>
 
           {/* Non-blocking Wave Transition Banner */}
           {hud.waveBanner && isPlaying && (
-            <div className="self-center text-center max-w-full px-2" style={{ zoom: hudScale }}>
-              <div className="font-display text-2xl sm:text-3xl tracking-[0.22em] text-[#E8B84B] truncate">
-                {hud.waveBanner}
-              </div>
-            </div>
+            <WaveBannerHud waveBanner={hud.waveBanner} hudScale={hudScale} />
           )}
 
           {/* Mobile Thumb-Zone Controls (Only shown on touch devices during active play) */}
           {isTouch && isPlaying ? (
-            <>
-              {!mobileControls.fixedSticks && (
-                <div className="flex items-end justify-between pb-1">
-                  <div className="pl-1 pb-2 text-[11px] tracking-wide text-[#F4EFE6]/35">
-                    {moveSideCap} mover · {aimSideLower} mirar
-                  </div>
-                </div>
-              )}
-
-              <div
-                className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2"
-                style={{
-                  left: `${mobileControls.dashPos.x * 100}%`,
-                  top: `${mobileControls.dashPos.y * 100}%`,
-                  opacity: mobileControls.opacity,
-                }}
-              >
-                <button
-                  type="button"
-                  onTouchStart={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    handleDashPress();
-                  }}
-                  onClick={handleDashPress}
-                  aria-label="Impulso"
-                  style={{
-                    transform: `scale(${mobileControls.dashScale})`,
-                  }}
-                  className={`relative flex h-16 w-16 flex-col items-center justify-center rounded-full border transition-transform duration-100 active:scale-95 cursor-pointer ${
-                    dashReady
-                      ? 'border-[#E8B84B] bg-[#132035]/90 text-[#E8B84B]'
-                      : 'border-[#E8B84B]/25 bg-[#0B1320]/75 text-[#F4EFE6]/45'
-                  }`}
-                >
-                  <svg
-                    viewBox="0 0 64 64"
-                    className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
-                    aria-hidden="true"
-                  >
-                    <circle
-                      cx="32"
-                      cy="32"
-                      r={dashRadius}
-                      fill="none"
-                      stroke="rgba(232, 184, 75, 0.16)"
-                      strokeWidth="2.5"
-                    />
-                    <circle
-                      cx="32"
-                      cy="32"
-                      r={dashRadius}
-                      fill="none"
-                      stroke={dashReady ? '#E8B84B' : '#B98D34'}
-                      strokeWidth="2.5"
-                      strokeDasharray={dashCircumference}
-                      strokeDashoffset={dashOffset}
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <Zap className="h-5 w-5" />
-                  <span className="mt-0.5 text-[10px] font-medium tracking-wide">Impulso</span>
-                </button>
-              </div>
-            </>
+            <MobileControlsHud
+              fixedSticks={mobileControls.fixedSticks}
+              moveSideCap={moveSideCap}
+              aimSideLower={aimSideLower}
+              dashReadyRatio={hud.dashReadyRatio}
+              dashPos={mobileControls.dashPos}
+              dashScale={mobileControls.dashScale}
+              opacity={mobileControls.opacity}
+              onDashPress={handleDashPress}
+            />
           ) : (
             <div />
           )}
@@ -1049,10 +917,13 @@ export default function App() {
               className="animate-modal-panel max-h-[88dvh] w-full max-w-sm overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] p-5 sm:p-7 text-center shadow-2xl"
             >
               <h2 className="font-display text-2xl font-semibold tracking-[0.16em] text-[#F4EFE6]">
-                PAUSADO
+                {t('pause.title')}
               </h2>
               <p className="mt-2 text-sm text-[#F4EFE6]/65">
-                Onda {hud.wave} · {hud.score.toLocaleString('pt-BR')} pontos
+                {t('pause.status', {
+                  wave: hud.wave,
+                  score: hud.score.toLocaleString(numberLocale),
+                })}
               </p>
 
               <div className="mt-6 flex flex-col gap-3">
@@ -1063,7 +934,7 @@ export default function App() {
                   className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#E8B84B] px-5 text-sm font-semibold text-[#0B1320] transition-colors duration-150 hover:bg-[#F3C966] whitespace-nowrap cursor-pointer"
                 >
                   <Play className="h-4 w-4 fill-current" />
-                  Continuar
+                  {t('pause.resume')}
                 </button>
                 <button
                   type="button"
@@ -1072,7 +943,7 @@ export default function App() {
                   className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/35 bg-[#132035] px-5 text-sm font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#182942] whitespace-nowrap cursor-pointer"
                 >
                   <BookOpen className="h-4 w-4" />
-                  Registros de Bordo
+                  {t('pause.logs')}
                 </button>
                 <button
                   type="button"
@@ -1081,7 +952,7 @@ export default function App() {
                   className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/25 bg-transparent px-5 text-sm font-medium text-[#F4EFE6] transition-colors duration-150 hover:border-[#E8B84B] hover:text-[#E8B84B] whitespace-nowrap cursor-pointer"
                 >
                   <RotateCcw className="h-4 w-4" />
-                  Reiniciar
+                  {t('pause.restart')}
                 </button>
                 <button
                   type="button"
@@ -1089,7 +960,7 @@ export default function App() {
                   onMouseEnter={playHover}
                   className="inline-flex h-11 w-full items-center justify-center text-xs font-medium text-[#F4EFE6]/65 transition-colors duration-150 hover:text-[#F4EFE6] whitespace-nowrap cursor-pointer"
                 >
-                  Voltar ao Início
+                  {t('pause.mainMenu')}
                 </button>
               </div>
             </div>
@@ -1107,10 +978,10 @@ export default function App() {
                   className="inline-flex h-10 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-[#F4EFE6]/75 transition-colors duration-150 hover:text-[#E8B84B] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <ArrowLeft className="h-4 w-4" />
-                  Voltar
+                  {t('common.back')}
                 </button>
                 <h2 className="font-display text-sm sm:text-lg font-semibold tracking-[0.12em] sm:tracking-[0.14em] text-[#F4EFE6] text-center truncate">
-                  REGISTROS DE BORDO
+                  {t('lore.title')}
                 </h2>
                 <div className="w-12 sm:w-16 shrink-0" aria-hidden="true" />
               </div>
@@ -1127,7 +998,7 @@ export default function App() {
                       : 'text-[#F4EFE6]/70 hover:text-[#F4EFE6]'
                   }`}
                 >
-                  Missão Solaris
+                  {t('lore.tabMission')}
                 </button>
                 <button
                   type="button"
@@ -1139,38 +1010,41 @@ export default function App() {
                       : 'text-[#F4EFE6]/70 hover:text-[#F4EFE6]'
                   }`}
                 >
-                  Naves Sentinelas
+                  {t('lore.tabSentinels')}
                 </button>
               </div>
 
               {/* Scrollable Lore Entries */}
               <div className="mt-3 sm:mt-4 min-h-0 flex-1 space-y-3 sm:space-y-4 overflow-y-auto pr-1 touch-pan-y">
-                {LORE_ENTRIES.filter((entry) => entry.category === loreTab).map((entry) => (
-                  <article
-                    key={entry.id}
-                    className="flex gap-3 sm:gap-4 border-b border-[#E8B84B]/12 pb-3 sm:pb-4 last:border-b-0 last:pb-0"
-                  >
-                    <div className="h-14 w-14 sm:h-20 sm:w-20 shrink-0 overflow-hidden rounded-md border border-[#E8B84B]/25 bg-black">
-                      <img
-                        src={entry.imageSrc}
-                        alt={entry.title}
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover"
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="font-display text-sm sm:text-base font-semibold tracking-wide text-[#F4EFE6]">
-                        {entry.title}
-                      </h3>
-                      <p className="mt-0.5 text-[11px] sm:text-xs text-[#E8B84B]/80">
-                        {entry.classification}
-                      </p>
-                      <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm leading-relaxed text-[#F4EFE6]/75">
-                        {entry.summary}
-                      </p>
-                    </div>
-                  </article>
-                ))}
+                {LORE_ENTRIES.filter((entry) => entry.category === loreTab).map((entry) => {
+                  const title = getLoreText(entry.title, lang);
+                  return (
+                    <article
+                      key={entry.id}
+                      className="flex gap-3 sm:gap-4 border-b border-[#E8B84B]/12 pb-3 sm:pb-4 last:border-b-0 last:pb-0"
+                    >
+                      <div className="h-14 w-14 sm:h-20 sm:w-20 shrink-0 overflow-hidden rounded-md border border-[#E8B84B]/25 bg-black">
+                        <img
+                          src={entry.imageSrc}
+                          alt={title}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="font-display text-sm sm:text-base font-semibold tracking-wide text-[#F4EFE6]">
+                          {title}
+                        </h3>
+                        <p className="mt-0.5 text-[11px] sm:text-xs text-[#E8B84B]/80">
+                          {getLoreText(entry.classification, lang)}
+                        </p>
+                        <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm leading-relaxed text-[#F4EFE6]/75">
+                          {getLoreText(entry.summary, lang)}
+                        </p>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1183,40 +1057,40 @@ export default function App() {
           <div className="animate-modal-panel max-h-[88dvh] w-full max-w-md overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] p-5 sm:p-8 shadow-2xl">
             <div className="text-center">
               <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-[0.14em] text-[#F4EFE6]">
-                FIM DE MISSÃO
+                {t('gameOver.title')}
               </h2>
               {hud.newRecord ? (
                 <p className="mt-1.5 text-sm font-medium text-[#E8B84B]">
-                  Novo recorde alcançado
+                  {t('gameOver.newRecord')}
                 </p>
               ) : (
                 <p className="mt-1.5 text-sm text-[#F4EFE6]/65">
-                  A sonda Solaris perdeu todos os escudos
+                  {t('gameOver.lostShields')}
                 </p>
               )}
             </div>
 
             <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-y border-[#E8B84B]/18 py-5">
               <div>
-                <div className="text-xs text-[#F4EFE6]/55">Pontuação</div>
+                <div className="text-xs text-[#F4EFE6]/55">{t('gameOver.score')}</div>
                 <div className="mt-0.5 font-mono text-2xl font-semibold text-[#E8B84B] tabular-nums">
-                  {hud.score.toLocaleString('pt-BR')}
+                  {hud.score.toLocaleString(numberLocale)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-[#F4EFE6]/55">Recorde</div>
+                <div className="text-xs text-[#F4EFE6]/55">{t('gameOver.highScore')}</div>
                 <div className="mt-0.5 font-mono text-2xl font-semibold text-[#F4EFE6] tabular-nums">
-                  {hud.highScore.toLocaleString('pt-BR')}
+                  {hud.highScore.toLocaleString(numberLocale)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-[#F4EFE6]/55">Onda Alcançada</div>
+                <div className="text-xs text-[#F4EFE6]/55">{t('gameOver.waveReached')}</div>
                 <div className="mt-0.5 font-mono text-base font-medium text-[#F4EFE6] tabular-nums">
-                  Onda {hud.wave}
+                  {t('hud.wave', { wave: hud.wave })}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-[#F4EFE6]/55">Abates · Maior Combo</div>
+                <div className="text-xs text-[#F4EFE6]/55">{t('gameOver.killsCombo')}</div>
                 <div className="mt-0.5 font-mono text-base font-medium text-[#F4EFE6] tabular-nums">
                   {hud.kills} · x{hud.maxCombo}
                 </div>
@@ -1231,7 +1105,7 @@ export default function App() {
                 className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-[#E8B84B] px-5 text-sm font-semibold text-[#0B1320] transition-colors duration-150 hover:bg-[#F3C966] whitespace-nowrap cursor-pointer"
               >
                 <RotateCcw className="h-4 w-4" />
-                Jogar Novamente
+                {t('gameOver.playAgain')}
               </button>
               <button
                 type="button"
@@ -1239,7 +1113,7 @@ export default function App() {
                 onMouseEnter={playHover}
                 className="inline-flex h-12 items-center justify-center rounded-md border border-[#E8B84B]/30 px-4 text-sm font-medium text-[#F4EFE6]/85 transition-colors duration-150 hover:border-[#E8B84B] hover:text-[#E8B84B] whitespace-nowrap cursor-pointer"
               >
-                Início
+                {t('gameOver.home')}
               </button>
             </div>
           </div>
@@ -1256,26 +1130,81 @@ export default function App() {
         onHover={playHover}
       />
 
-      {/* SETTINGS MODAL */}
-      <SettingsModal
-        open={showSettings}
-        rotated90={false}
-        muted={muted}
-        audioSettings={audioSettings}
-        gameplaySettings={gameplaySettings}
-        tutorialEnabled={tutorialEnabled}
-        onToggleMute={handleToggleMute}
-        onAudioChange={handleAudioSettingsChange}
-        onGameplayChange={handleGameplaySettingsChange}
-        onToggleTutorialEnabled={handleToggleTutorialEnabled}
-        onTestSfx={handleTestSfx}
-        onTestVoice={handleTestVoice}
-        onResetDefaults={handleResetSettings}
-        onClose={handleCloseSettings}
-        onHover={playHover}
-        onPlayTabSound={handlePlayTabSound}
-        onCaptureKeyChange={handleCaptureKeyChange}
-      />
+      {/* SETTINGS MODAL (only mounted while open) */}
+      {showSettings && (
+        <SettingsModal
+          open={showSettings}
+          rotated90={false}
+          muted={muted}
+          audioSettings={audioSettings}
+          gameplaySettings={gameplaySettings}
+          effectiveQuality={effectiveQuality}
+          tutorialEnabled={tutorialEnabled}
+          onToggleMute={handleToggleMute}
+          onAudioChange={handleAudioSettingsChange}
+          onGameplayChange={handleGameplaySettingsChange}
+          onToggleTutorialEnabled={handleToggleTutorialEnabled}
+          onTestSfx={handleTestSfx}
+          onTestVoice={handleTestVoice}
+          onResetDefaults={handleResetSettings}
+          onClose={handleCloseSettings}
+          onHover={playHover}
+          onPlayTabSound={handlePlayTabSound}
+          onCaptureKeyChange={handleCaptureKeyChange}
+        />
+      )}
+
+      {/* SUBTLE AUTO-QUALITY DOWNGRADE TOAST (3s) */}
+      {showAutoQualityToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute bottom-[max(2.35rem,calc(env(safe-area-inset-bottom)+1.95rem))] left-1/2 z-30 -translate-x-1/2 rounded-md border border-[#E8B84B]/35 bg-[#0B1320]/85 px-3 py-1 text-[11px] font-medium tracking-wide text-[#E8B84B] backdrop-blur-sm shadow-lg whitespace-nowrap"
+        >
+          {t('graphics.autoReducedToast')}
+        </div>
+      )}
+
+      {/* DEBUG PROFILING PANEL (Only active with ?debug=1 in URL) */}
+      {isDebugMode && fpsSample && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 rounded-sm border border-[#3EC1B0]/35 bg-[#0B1320]/80 px-2.5 py-0.5 font-mono text-[11px] leading-tight text-[#3EC1B0] backdrop-blur-[2px] whitespace-nowrap tabular-nums ${
+            gameplaySettings.graphics.showFps
+              ? 'bottom-[max(2.15rem,calc(env(safe-area-inset-bottom)+1.75rem))]'
+              : 'bottom-[max(0.5rem,env(safe-area-inset-bottom))]'
+          }`}
+        >
+          upd {fpsSample.updateMs.toFixed(1)} ms · ren {fpsSample.renderMs.toFixed(1)} ms · FPS{' '}
+          {fpsSample.fps}
+        </div>
+      )}
+
+      {/* FPS COUNTER OVERLAY (Bottom-center, non-interactive, updated every 500ms) */}
+      {gameplaySettings.graphics.showFps && fpsSample && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-1/2 z-30 -translate-x-1/2 rounded-sm border border-[#E8B84B]/20 bg-[#0B1320]/70 px-2.5 py-0.5 font-mono text-[11px] leading-tight text-[#F4EFE6]/80 backdrop-blur-[2px] whitespace-nowrap tabular-nums"
+        >
+          <span
+            className={`font-semibold ${
+              fpsSample.fps >= 55
+                ? 'text-[#4ADE80]'
+                : fpsSample.fps >= 40
+                  ? 'text-[#FACC15]'
+                  : 'text-[#F87171]'
+            }`}
+          >
+            {fpsSample.fps} FPS
+          </span>
+          <span className="text-[#F4EFE6]/50"> · </span>
+          <span>{fpsSample.frameMs.toFixed(1)} ms</span>
+          <span className="text-[#F4EFE6]/50"> · </span>
+          <span>
+            Q: {t(`quality.short.${fpsSample.effectiveQuality}`)}
+          </span>
+        </div>
+      )}
 
       {/* ROTATE TO LANDSCAPE PROMPT */}
       {needsLandscape && (
@@ -1305,10 +1234,10 @@ export default function App() {
             id="rotate-landscape-title"
             className="mt-6 font-display text-xl font-semibold tracking-[0.14em] text-[#F4EFE6]"
           >
-            VIRE PARA A HORIZONTAL
+            {t('rotate.title')}
           </h2>
           <p className="mt-2.5 max-w-xs text-sm leading-relaxed text-[#F4EFE6]/72">
-            Gire o aparelho para a posição horizontal para pilotar a Solaris com visão ampla da arena.
+            {t('rotate.description')}
           </p>
 
           {typeof document !== 'undefined' && Boolean(document.documentElement.requestFullscreen) && (
@@ -1321,7 +1250,7 @@ export default function App() {
               className="mt-6 inline-flex h-11 items-center justify-center gap-2 rounded-md border border-[#E8B84B]/45 bg-[#132035] px-5 text-xs font-semibold tracking-wide text-[#E8B84B] transition-colors hover:border-[#E8B84B] hover:bg-[#182942] cursor-pointer"
             >
               <Maximize2 className="h-4 w-4" />
-              <span>Ativar Tela Cheia na Horizontal</span>
+              <span>{t('rotate.fullscreenBtn')}</span>
             </button>
           )}
         </div>

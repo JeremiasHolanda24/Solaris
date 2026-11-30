@@ -15,7 +15,11 @@ import { AudioSettings } from '../game/audio';
 import {
   DEFAULT_KEYBOARD_CONTROL_SETTINGS,
   DEFAULT_MOBILE_CONTROL_SETTINGS,
+  EffectiveQuality,
+  FpsLimit,
   GameplaySettings,
+  GraphicsQuality,
+  GraphicsSettings,
   KeyBindingSlot,
   KeyboardAction,
   KeyboardControlSettings,
@@ -23,16 +27,18 @@ import {
   TouchPoint,
   formatKeyCode,
 } from '../game/types';
+import { TranslationKey, useI18n } from '../i18n';
 
 type SettingsTab = 'general' | 'mobile' | 'keyboard';
 type DraggableControlKey = 'movePos' | 'aimPos' | 'dashPos';
 type BindingSlotKey = keyof KeyBindingSlot;
 
 type GameplayPatch = Partial<
-  Omit<GameplaySettings, 'mobileControls' | 'keyboardControls'>
+  Omit<GameplaySettings, 'mobileControls' | 'keyboardControls' | 'graphics'>
 > & {
   mobileControls?: Partial<MobileControlSettings>;
   keyboardControls?: Partial<KeyboardControlSettings>;
+  graphics?: Partial<GraphicsSettings>;
 };
 
 interface SettingsModalProps {
@@ -41,6 +47,7 @@ interface SettingsModalProps {
   muted: boolean;
   audioSettings: AudioSettings;
   gameplaySettings: GameplaySettings;
+  effectiveQuality: EffectiveQuality;
   tutorialEnabled: boolean;
   onToggleMute: () => void;
   onAudioChange: (partial: Partial<AudioSettings>) => void;
@@ -187,7 +194,7 @@ function SmoothSliderRow({
               disabled={disabled || displayPct === 0}
               className="rounded border border-[#E8B84B]/30 bg-[#0B1320]/80 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[#E8B84B] transition-colors hover:border-[#E8B84B] hover:bg-[#16263E] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
             >
-              {testLabel ?? 'Testar'}
+              {testLabel}
             </button>
           )}
           <span className="w-11 text-right font-mono text-[11px] font-semibold text-[#E8B84B] tabular-nums">
@@ -269,15 +276,15 @@ function ToggleRow({ label, sublabel, checked, onToggle }: ToggleRowProps) {
   );
 }
 
-const KEYBOARD_ACTIONS: Array<{ action: KeyboardAction; label: string }> = [
-  { action: 'moveUp', label: 'Mover Cima' },
-  { action: 'moveDown', label: 'Mover Baixo' },
-  { action: 'moveLeft', label: 'Mover Esquerda' },
-  { action: 'moveRight', label: 'Mover Direita' },
-  { action: 'shoot', label: 'Atirar' },
-  { action: 'dash', label: 'Impulso (Esquiva)' },
-  { action: 'pause', label: 'Pausar' },
-  { action: 'mute', label: 'Silenciar Som' },
+const KEYBOARD_ACTION_KEYS: Array<{ action: KeyboardAction; labelKey: TranslationKey }> = [
+  { action: 'moveUp', labelKey: 'kb.action.moveUp' },
+  { action: 'moveDown', labelKey: 'kb.action.moveDown' },
+  { action: 'moveLeft', labelKey: 'kb.action.moveLeft' },
+  { action: 'moveRight', labelKey: 'kb.action.moveRight' },
+  { action: 'shoot', labelKey: 'kb.action.shoot' },
+  { action: 'dash', labelKey: 'kb.action.dash' },
+  { action: 'pause', labelKey: 'kb.action.pause' },
+  { action: 'mute', labelKey: 'kb.action.mute' },
 ];
 
 const IGNORED_KEY_CODES = new Set([
@@ -328,6 +335,7 @@ export function SettingsModal({
   muted,
   audioSettings,
   gameplaySettings,
+  effectiveQuality,
   tutorialEnabled,
   onToggleMute,
   onAudioChange,
@@ -341,6 +349,7 @@ export function SettingsModal({
   onPlayTabSound,
   onCaptureKeyChange,
 }: SettingsModalProps) {
+  const { lang, setLang, t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [draggingMarker, setDraggingMarker] = useState<DraggableControlKey | null>(null);
   const [listening, setListening] = useState<{
@@ -555,14 +564,14 @@ export function SettingsModal({
               id="settings-modal-title"
               className="font-display text-sm sm:text-base font-semibold tracking-[0.16em] text-[#F4EFE6]"
             >
-              CONFIGURAÇÕES
+              {t('settings.title')}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             onMouseEnter={onHover}
-            aria-label="Fechar configurações"
+            aria-label={t('common.closeSettings')}
             className="flex h-8 w-8 items-center justify-center rounded-md border border-[#E8B84B]/25 bg-[#0B1320]/80 text-[#F4EFE6]/80 transition-colors hover:border-[#E8B84B] hover:text-[#E8B84B] cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -572,7 +581,7 @@ export function SettingsModal({
         {/* Navigation Tabs: Geral | Celular | Teclado PC */}
         <div
           role="tablist"
-          aria-label="Seções de configurações"
+          aria-label={t('settings.tabsAria')}
           className="grid shrink-0 grid-cols-3 gap-1 border-b border-[#E8B84B]/18 bg-[#0B1320]/45 px-4 py-2"
         >
           <button
@@ -588,7 +597,7 @@ export function SettingsModal({
             }`}
           >
             <Gamepad2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Geral</span>
+            <span>{t('settings.tabGeneral')}</span>
           </button>
           <button
             type="button"
@@ -603,7 +612,7 @@ export function SettingsModal({
             }`}
           >
             <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Celular</span>
+            <span>{t('settings.tabMobile')}</span>
           </button>
           <button
             type="button"
@@ -618,128 +627,332 @@ export function SettingsModal({
             }`}
           >
             <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Teclado PC</span>
+            <span>{t('settings.tabKeyboard')}</span>
           </button>
         </div>
 
         {/* Tab Panel Body */}
         {activeTab === 'general' && (
-          <div className="grid min-h-0 flex-1 grid-cols-1 sm:grid-cols-2 gap-4 overflow-y-auto touch-pan-y px-4 py-3 sm:gap-6 sm:px-5 sm:py-4">
-            {/* Column 1: Audio Mixer */}
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between border-b border-[#E8B84B]/15 pb-1.5">
-                <h3 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#E8B84B]">
-                  ÁUDIO
-                </h3>
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto touch-pan-y px-4 py-3 sm:px-5 sm:py-4">
+            {/* Bilingual Language Selector (always visible at top of General tab, untouched by Reset Defaults) */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-[#E8B84B]/20 bg-[#0B1320]/65 px-3 py-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[#F4EFE6]">
+                  {t('settings.languageLabel')}
+                </div>
+                <div className="text-[10px] leading-tight text-[#F4EFE6]/55">
+                  {t('settings.languageSub')}
+                </div>
+              </div>
+              <div
+                role="group"
+                aria-label="Idioma / Language"
+                className="grid grid-cols-2 gap-1 rounded-sm border border-[#E8B84B]/25 bg-[#0B1320] p-0.5 shrink-0"
+              >
                 <button
                   type="button"
-                  onClick={onToggleMute}
+                  onClick={() => {
+                    if (lang !== 'pt') {
+                      onPlayTabSound?.();
+                      setLang('pt');
+                    }
+                  }}
                   onMouseEnter={onHover}
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-                    muted
-                      ? 'border-[#E85D4A]/60 bg-[#E85D4A]/15 text-[#FF7B66]'
-                      : 'border-[#E8B84B]/30 bg-[#0B1320]/80 text-[#F4EFE6]/85 hover:border-[#E8B84B]'
+                  aria-pressed={lang === 'pt'}
+                  className={`rounded-xs px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                    lang === 'pt'
+                      ? 'bg-[#E8B84B] text-[#0B1320]'
+                      : 'text-[#F4EFE6]/70 hover:text-[#F4EFE6]'
                   }`}
                 >
-                  {muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-                  <span>{muted ? 'Mudo' : 'Ativo'}</span>
+                  Português
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (lang !== 'en') {
+                      onPlayTabSound?.();
+                      setLang('en');
+                    }
+                  }}
+                  onMouseEnter={onHover}
+                  aria-pressed={lang === 'en'}
+                  className={`rounded-xs px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                    lang === 'en'
+                      ? 'bg-[#E8B84B] text-[#0B1320]'
+                      : 'text-[#F4EFE6]/70 hover:text-[#F4EFE6]'
+                  }`}
+                >
+                  English
                 </button>
               </div>
+            </div>
 
-              <div className="space-y-2">
-                <SmoothSliderRow
-                  id="audio-master"
-                  label="Volume Geral"
-                  value={audioSettings.master}
-                  rotated90={rotated90}
-                  disabled={muted}
-                  onChange={(master) => onAudioChange({ master })}
-                />
-                <SmoothSliderRow
-                  id="audio-sfx"
-                  label="Efeitos de Combate"
-                  sublabel="Disparos, explosões e impulso"
-                  value={audioSettings.sfx}
-                  rotated90={rotated90}
-                  disabled={muted}
-                  onChange={(sfx) => onAudioChange({ sfx })}
-                  onTest={onTestSfx}
-                />
-                <SmoothSliderRow
-                  id="audio-voice"
-                  label="Voz da Nave"
-                  sublabel="Alertas de integridade do casco"
-                  value={audioSettings.voice}
-                  rotated90={rotated90}
-                  disabled={muted}
-                  onChange={(voice) => onAudioChange({ voice })}
-                  onTest={onTestVoice}
-                />
-                <SmoothSliderRow
-                  id="audio-ui"
-                  label="Interface & Pausa"
-                  sublabel="Cliques de menu e ambiente"
-                  value={audioSettings.ui}
-                  rotated90={rotated90}
-                  disabled={muted}
-                  onChange={(ui) => onAudioChange({ ui })}
-                />
-              </div>
-            </section>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
+              {/* Column 1: Audio Mixer */}
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between border-b border-[#E8B84B]/15 pb-1.5">
+                  <h3 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#E8B84B]">
+                    {t('settings.audioSection')}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={onToggleMute}
+                    onMouseEnter={onHover}
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                      muted
+                        ? 'border-[#E85D4A]/60 bg-[#E85D4A]/15 text-[#FF7B66]'
+                        : 'border-[#E8B84B]/30 bg-[#0B1320]/80 text-[#F4EFE6]/85 hover:border-[#E8B84B]'
+                    }`}
+                  >
+                    {muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                    <span>{muted ? t('settings.muted') : t('settings.active')}</span>
+                  </button>
+                </div>
 
-            {/* Column 2: Gameplay & Visual */}
-            <section className="space-y-2.5">
+                <div className="space-y-2">
+                  <SmoothSliderRow
+                    id="audio-master"
+                    label={t('settings.audioMaster')}
+                    value={audioSettings.master}
+                    rotated90={rotated90}
+                    disabled={muted}
+                    onChange={(master) => onAudioChange({ master })}
+                  />
+                  <SmoothSliderRow
+                    id="audio-sfx"
+                    label={t('settings.audioSfx')}
+                    sublabel={t('settings.audioSfxSub')}
+                    value={audioSettings.sfx}
+                    rotated90={rotated90}
+                    disabled={muted}
+                    onChange={(sfx) => onAudioChange({ sfx })}
+                    onTest={onTestSfx}
+                    testLabel={t('common.test')}
+                  />
+                  <SmoothSliderRow
+                    id="audio-voice"
+                    label={t('settings.audioVoice')}
+                    sublabel={t('settings.audioVoiceSub')}
+                    value={audioSettings.voice}
+                    rotated90={rotated90}
+                    disabled={muted}
+                    onChange={(voice) => onAudioChange({ voice })}
+                    onTest={onTestVoice}
+                    testLabel={t('common.test')}
+                  />
+                  <SmoothSliderRow
+                    id="audio-ui"
+                    label={t('settings.audioUi')}
+                    sublabel={t('settings.audioUiSub')}
+                    value={audioSettings.ui}
+                    rotated90={rotated90}
+                    disabled={muted}
+                    onChange={(ui) => onAudioChange({ ui })}
+                  />
+                </div>
+              </section>
+
+              {/* Column 2: Gameplay & Visual */}
+              <section className="space-y-2.5">
+                <div className="border-b border-[#E8B84B]/15 pb-1.5">
+                  <h3 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#E8B84B]">
+                    {t('settings.gameplaySection')}
+                  </h3>
+                </div>
+
+                <div className="space-y-2.5">
+                  <SmoothSliderRow
+                    id="gameplay-shake"
+                    label={t('settings.shake')}
+                    sublabel={t('settings.shakeSub')}
+                    value={gameplaySettings.screenShake}
+                    rotated90={rotated90}
+                    onChange={(screenShake) => onGameplayChange({ screenShake })}
+                  />
+
+                  <SmoothSliderRow
+                    id="gameplay-hud-scale"
+                    label={t('settings.hudScale')}
+                    sublabel={t('settings.hudScaleSub')}
+                    value={gameplaySettings.hudScale}
+                    min={0.7}
+                    max={1.5}
+                    step={0.05}
+                    rotated90={rotated90}
+                    onChange={(hudScale) => onGameplayChange({ hudScale })}
+                  />
+
+                  <ToggleRow
+                    label={t('settings.offscreen')}
+                    sublabel={t('settings.offscreenSub')}
+                    checked={gameplaySettings.offscreenIndicators}
+                    onToggle={() =>
+                      onGameplayChange({
+                        offscreenIndicators: !gameplaySettings.offscreenIndicators,
+                      })
+                    }
+                  />
+
+                  <ToggleRow
+                    label={t('settings.cockpitFx')}
+                    sublabel={t('settings.cockpitFxSub')}
+                    checked={gameplaySettings.cockpitDamageFx}
+                    onToggle={() =>
+                      onGameplayChange({ cockpitDamageFx: !gameplaySettings.cockpitDamageFx })
+                    }
+                  />
+
+                  <ToggleRow
+                    label={t('settings.tutorial')}
+                    sublabel={t('settings.tutorialSub')}
+                    checked={tutorialEnabled}
+                    onToggle={onToggleTutorialEnabled}
+                  />
+                </div>
+              </section>
+            </div>
+
+            {/* Performance & Graphics Section */}
+            <section className="space-y-3 border-t border-[#E8B84B]/18 pt-3.5">
               <div className="border-b border-[#E8B84B]/15 pb-1.5">
                 <h3 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#E8B84B]">
-                  JOGO & VISUAL
+                  {t('settings.performanceSection')}
                 </h3>
               </div>
 
-              <div className="space-y-2.5">
-                <SmoothSliderRow
-                  id="gameplay-shake"
-                  label="Tremor de Câmera"
-                  sublabel="Impacto ao disparar ou sofrer dano"
-                  value={gameplaySettings.screenShake}
-                  rotated90={rotated90}
-                  onChange={(screenShake) => onGameplayChange({ screenShake })}
-                />
+              {/* Graphics Quality */}
+              <div className="space-y-1.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-xs font-medium text-[#F4EFE6]">
+                    {t('settings.quality')}
+                  </span>
+                  <span className="text-[10px] text-[#F4EFE6]/50 truncate">
+                    {t('settings.qualitySub')}
+                  </span>
+                </div>
+                <div
+                  role="group"
+                  aria-label={t('settings.quality')}
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-1.5"
+                >
+                  {(
+                    [
+                      { value: 'auto', labelKey: 'settings.qualityAuto' },
+                      { value: 'high', labelKey: 'settings.qualityHigh' },
+                      { value: 'medium', labelKey: 'settings.qualityMedium' },
+                      {
+                        value: 'low',
+                        labelKey: 'settings.qualityLow',
+                        sublabelKey: 'settings.qualityLowSub',
+                      },
+                    ] as Array<{
+                      value: GraphicsQuality;
+                      labelKey: TranslationKey;
+                      sublabelKey?: TranslationKey;
+                    }>
+                  ).map((opt) => {
+                    const selected = gameplaySettings.graphics.quality === opt.value;
+                    const autoCurrentLabel =
+                      opt.value === 'auto' && gameplaySettings.graphics.quality === 'auto'
+                        ? t('settings.qualityAutoCurrent', {
+                            level: t(`quality.short.${effectiveQuality}`),
+                          })
+                        : null;
+                    const sublabelText =
+                      autoCurrentLabel ?? (opt.sublabelKey ? t(opt.sublabelKey) : null);
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => {
+                          if (!selected) {
+                            onGameplayChange({ graphics: { quality: opt.value } });
+                          }
+                        }}
+                        onMouseEnter={onHover}
+                        className={`flex min-h-[38px] flex-col items-center justify-center rounded-md border px-2 py-1 text-center transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[#E8B84B] bg-[#E8B84B] text-[#0B1320]'
+                            : 'border-[#E8B84B]/22 bg-[#0B1320]/70 text-[#F4EFE6]/80 hover:border-[#E8B84B]/55 hover:text-[#F4EFE6]'
+                        }`}
+                      >
+                        <span className="text-xs font-semibold leading-tight">
+                          {t(opt.labelKey)}
+                        </span>
+                        {sublabelText && (
+                          <span
+                            className={`text-[9px] leading-tight ${
+                              selected ? 'text-[#0B1320]/80 font-medium' : 'text-[#F4EFE6]/50'
+                            }`}
+                          >
+                            {sublabelText}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-                <SmoothSliderRow
-                  id="gameplay-hud-scale"
-                  label="Tamanho da HUD"
-                  sublabel="Escala dos placares e indicadores"
-                  value={gameplaySettings.hudScale}
-                  min={0.7}
-                  max={1.5}
-                  step={0.05}
-                  rotated90={rotated90}
-                  onChange={(hudScale) => onGameplayChange({ hudScale })}
-                />
+              {/* FPS Limit & Show FPS Toggle */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <div className="space-y-1.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-medium text-[#F4EFE6]">
+                      {t('settings.fpsLimit')}
+                    </span>
+                    <span className="text-[10px] text-[#F4EFE6]/50 truncate">
+                      {t('settings.fpsLimitSub')}
+                    </span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={t('settings.fpsLimit')}
+                    className="grid grid-cols-3 gap-1 rounded-md border border-[#E8B84B]/22 bg-[#0B1320]/70 p-1"
+                  >
+                    {(
+                      [
+                        { value: 0, label: t('settings.fpsAuto') },
+                        { value: 60, label: '60' },
+                        { value: 30, label: '30' },
+                      ] as Array<{ value: FpsLimit; label: string }>
+                    ).map((opt) => {
+                      const selected = gameplaySettings.graphics.fpsLimit === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => {
+                            if (!selected) {
+                              onGameplayChange({ graphics: { fpsLimit: opt.value } });
+                            }
+                          }}
+                          onMouseEnter={onHover}
+                          className={`h-8 rounded-xs text-xs font-semibold transition-colors cursor-pointer ${
+                            selected
+                              ? 'bg-[#E8B84B] text-[#0B1320]'
+                              : 'text-[#F4EFE6]/75 hover:text-[#F4EFE6]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <ToggleRow
-                  label="Indicadores de Borda"
-                  sublabel="Setas para inimigos fora da tela"
-                  checked={gameplaySettings.offscreenIndicators}
+                  label={t('settings.showFps')}
+                  sublabel={t('settings.showFpsSub')}
+                  checked={gameplaySettings.graphics.showFps}
                   onToggle={() =>
-                    onGameplayChange({ offscreenIndicators: !gameplaySettings.offscreenIndicators })
+                    onGameplayChange({
+                      graphics: { showFps: !gameplaySettings.graphics.showFps },
+                    })
                   }
-                />
-
-                <ToggleRow
-                  label="Danos na Cabine"
-                  sublabel="Vidro rachado e pulso vermelho"
-                  checked={gameplaySettings.cockpitDamageFx}
-                  onToggle={() =>
-                    onGameplayChange({ cockpitDamageFx: !gameplaySettings.cockpitDamageFx })
-                  }
-                />
-
-                <ToggleRow
-                  label="Tutorial de Controles"
-                  sublabel="Exibir guia ao iniciar a missão"
-                  checked={tutorialEnabled}
-                  onToggle={onToggleTutorialEnabled}
                 />
               </div>
             </section>
@@ -749,9 +962,7 @@ export function SettingsModal({
         {activeTab === 'mobile' && (
           <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto touch-pan-y px-4 py-3 sm:px-5 sm:py-4">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-[11px] text-[#F4EFE6]/70">
-                Arraste Mover, Mirar e Impulso livremente para qualquer ponto da tela.
-              </p>
+              <p className="text-[11px] text-[#F4EFE6]/70">{t('mobile.hint')}</p>
               <button
                 type="button"
                 onClick={handleResetControlsOnly}
@@ -759,7 +970,7 @@ export function SettingsModal({
                 className="inline-flex shrink-0 items-center gap-1 rounded border border-[#E8B84B]/30 bg-[#0B1320]/80 px-2 py-1 text-[10px] font-medium text-[#E8B84B] transition-colors hover:border-[#E8B84B] hover:bg-[#132035] cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
-                <span>Restaurar Padrões</span>
+                <span>{t('common.resetDefaults')}</span>
               </button>
             </div>
 
@@ -773,9 +984,9 @@ export function SettingsModal({
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 top-0 h-[15%] border-b border-dashed border-[#E8B84B]/20 bg-[#132035]/45 flex items-center justify-between px-3 text-[9px] font-mono tracking-wider text-[#F4EFE6]/35"
               >
-                <span>PONTUAÇÃO</span>
-                <span>ONDA · SOBRECARGA</span>
-                <span>ESCUDOS</span>
+                <span>{t('mobile.hudScore')}</span>
+                <span>{t('mobile.hudWaveOverdrive')}</span>
+                <span>{t('mobile.hudShields')}</span>
               </div>
               <div
                 aria-hidden="true"
@@ -786,7 +997,7 @@ export function SettingsModal({
               <div
                 role="button"
                 tabIndex={0}
-                aria-label="Posição do analógico Mover"
+                aria-label={t('mobile.moveAria')}
                 onPointerDown={(e) => handleMarkerPointerDown('movePos', e)}
                 onPointerMove={(e) => handleMarkerPointerMove('movePos', e)}
                 onPointerUp={handleMarkerPointerUp}
@@ -804,7 +1015,7 @@ export function SettingsModal({
               >
                 <Move className="h-3.5 w-3.5 text-[#E8B84B]" aria-hidden="true" />
                 <span className="pointer-events-none absolute -bottom-4 whitespace-nowrap rounded bg-[#0B1320]/90 px-1 text-[9px] font-semibold tracking-wide text-[#E8B84B]">
-                  Mover
+                  {t('mobile.moveLabel')}
                 </span>
               </div>
 
@@ -812,7 +1023,7 @@ export function SettingsModal({
               <div
                 role="button"
                 tabIndex={0}
-                aria-label="Posição do analógico Mirar"
+                aria-label={t('mobile.aimAria')}
                 onPointerDown={(e) => handleMarkerPointerDown('aimPos', e)}
                 onPointerMove={(e) => handleMarkerPointerMove('aimPos', e)}
                 onPointerUp={handleMarkerPointerUp}
@@ -830,7 +1041,7 @@ export function SettingsModal({
               >
                 <span className="h-2.5 w-2.5 rounded-full bg-[#E85D4A]" aria-hidden="true" />
                 <span className="pointer-events-none absolute -bottom-4 whitespace-nowrap rounded bg-[#0B1320]/90 px-1 text-[9px] font-semibold tracking-wide text-[#FF7B66]">
-                  Mirar
+                  {t('mobile.aimLabel')}
                 </span>
               </div>
 
@@ -838,7 +1049,7 @@ export function SettingsModal({
               <div
                 role="button"
                 tabIndex={0}
-                aria-label="Posição do botão Impulso"
+                aria-label={t('mobile.dashAria')}
                 onPointerDown={(e) => handleMarkerPointerDown('dashPos', e)}
                 onPointerMove={(e) => handleMarkerPointerMove('dashPos', e)}
                 onPointerUp={handleMarkerPointerUp}
@@ -856,7 +1067,7 @@ export function SettingsModal({
               >
                 <Zap className="h-3.5 w-3.5" aria-hidden="true" />
                 <span className="pointer-events-none absolute -bottom-4 whitespace-nowrap rounded bg-[#0B1320]/90 px-1 text-[9px] font-semibold tracking-wide text-[#3EC1B0]">
-                  Impulso
+                  {t('mobile.dashLabel')}
                 </span>
               </div>
             </div>
@@ -865,8 +1076,8 @@ export function SettingsModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <SmoothSliderRow
                 id="mobile-stick-scale"
-                label="Tamanho dos Analógicos"
-                sublabel={`Raio base 56px (${Math.round(56 * mobileControls.stickScale)}px)`}
+                label={t('mobile.stickSize')}
+                sublabel={t('mobile.stickSizeSub', { px: Math.round(56 * mobileControls.stickScale) })}
                 value={mobileControls.stickScale}
                 min={0.65}
                 max={1.45}
@@ -876,8 +1087,8 @@ export function SettingsModal({
 
               <SmoothSliderRow
                 id="mobile-dash-scale"
-                label="Tamanho do Botão Impulso"
-                sublabel={`Tamanho base 64px (${Math.round(64 * mobileControls.dashScale)}px)`}
+                label={t('mobile.dashSize')}
+                sublabel={t('mobile.dashSizeSub', { px: Math.round(64 * mobileControls.dashScale) })}
                 value={mobileControls.dashScale}
                 min={0.75}
                 max={1.45}
@@ -887,8 +1098,8 @@ export function SettingsModal({
 
               <SmoothSliderRow
                 id="mobile-opacity"
-                label="Opacidade dos Controles"
-                sublabel="Transparência dos controles táteis"
+                label={t('mobile.opacity')}
+                sublabel={t('mobile.opacitySub')}
                 value={mobileControls.opacity}
                 min={0.35}
                 max={1}
@@ -898,8 +1109,8 @@ export function SettingsModal({
 
               <div className="flex items-end">
                 <ToggleRow
-                  label="Joysticks fixos"
-                  sublabel="Fixa os analógicos nas posições acima"
+                  label={t('mobile.fixedSticks')}
+                  sublabel={t('mobile.fixedSticksSub')}
                   checked={mobileControls.fixedSticks}
                   onToggle={() =>
                     onGameplayChange({
@@ -916,9 +1127,7 @@ export function SettingsModal({
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto touch-pan-y px-4 py-3 sm:px-5 sm:py-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[11px] text-[#F4EFE6]/70">
-                {listening
-                  ? 'Pressione qualquer tecla ou clique com qualquer botão do mouse para vincular.'
-                  : 'Clique em um atalho para alterar a tecla ou botão do mouse.'}
+                {listening ? t('kb.listeningHint') : t('kb.defaultHint')}
               </p>
               <div className="flex items-center gap-2">
                 {listening && (
@@ -928,7 +1137,7 @@ export function SettingsModal({
                     onClick={() => setListening(null)}
                     className="inline-flex items-center rounded border border-[#E85D4A]/60 bg-[#E85D4A]/15 px-2.5 py-1 text-[10px] font-semibold text-[#FF7B66] transition-colors hover:bg-[#E85D4A]/25 cursor-pointer"
                   >
-                    Cancelar
+                    {t('common.cancel')}
                   </button>
                 )}
                 <button
@@ -938,13 +1147,14 @@ export function SettingsModal({
                   className="inline-flex shrink-0 items-center gap-1 rounded border border-[#E8B84B]/30 bg-[#0B1320]/80 px-2 py-1 text-[10px] font-medium text-[#E8B84B] transition-colors hover:border-[#E8B84B] hover:bg-[#132035] cursor-pointer"
                 >
                   <RotateCcw className="h-3 w-3" />
-                  <span>Restaurar Padrões</span>
+                  <span>{t('common.resetDefaults')}</span>
                 </button>
               </div>
             </div>
 
             <div className="space-y-1.5">
-              {KEYBOARD_ACTIONS.map(({ action, label }) => {
+              {KEYBOARD_ACTION_KEYS.map(({ action, labelKey }) => {
+                const actionLabel = t(labelKey);
                 const slot = keyboardControls[action];
                 const isPrimaryListening =
                   listening?.action === action && listening.slot === 'primary';
@@ -956,7 +1166,9 @@ export function SettingsModal({
                     key={action}
                     className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 rounded-md border border-[#E8B84B]/18 bg-[#0B1320]/65 px-2.5 py-1.5"
                   >
-                    <span className="text-xs font-medium text-[#F4EFE6] truncate">{label}</span>
+                    <span className="text-xs font-medium text-[#F4EFE6] truncate">
+                      {actionLabel}
+                    </span>
 
                     {/* Primary Slot */}
                     <div className="flex items-center gap-1">
@@ -975,13 +1187,15 @@ export function SettingsModal({
                               : 'border-[#F4EFE6]/15 bg-[#0B1320] text-[#F4EFE6]/45 hover:border-[#E8B84B]/50'
                         }`}
                       >
-                        {isPrimaryListening ? 'Pressione...' : formatKeyCode(slot.primary)}
+                        {isPrimaryListening
+                          ? t('kb.pressPrompt')
+                          : formatKeyCode(slot.primary, lang)}
                       </button>
                       <button
                         type="button"
                         disabled={!slot.primary}
                         onClick={() => applyBinding(action, 'primary', '')}
-                        aria-label={`Limpar atalho principal de ${label}`}
+                        aria-label={t('kb.clearPrimaryAria', { action: actionLabel })}
                         className="flex h-6 w-6 items-center justify-center rounded border border-[#E8B84B]/15 bg-[#0B1320]/80 text-[#F4EFE6]/50 transition-colors hover:border-[#E85D4A]/60 hover:text-[#FF7B66] disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed"
                       >
                         <X className="h-3 w-3" />
@@ -1005,13 +1219,15 @@ export function SettingsModal({
                               : 'border-[#F4EFE6]/15 bg-[#0B1320] text-[#F4EFE6]/45 hover:border-[#E8B84B]/50'
                         }`}
                       >
-                        {isSecondaryListening ? 'Pressione...' : formatKeyCode(slot.secondary)}
+                        {isSecondaryListening
+                          ? t('kb.pressPrompt')
+                          : formatKeyCode(slot.secondary, lang)}
                       </button>
                       <button
                         type="button"
                         disabled={!slot.secondary}
                         onClick={() => applyBinding(action, 'secondary', '')}
-                        aria-label={`Limpar atalho secundário de ${label}`}
+                        aria-label={t('kb.clearSecondaryAria', { action: actionLabel })}
                         className="flex h-6 w-6 items-center justify-center rounded border border-[#E8B84B]/15 bg-[#0B1320]/80 text-[#F4EFE6]/50 transition-colors hover:border-[#E85D4A]/60 hover:text-[#FF7B66] disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed"
                       >
                         <X className="h-3 w-3" />
@@ -1033,7 +1249,7 @@ export function SettingsModal({
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#E8B84B]/25 bg-transparent px-3 text-[11px] font-medium text-[#F4EFE6]/75 transition-colors hover:border-[#E8B84B]/60 hover:text-[#F4EFE6] cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span>Restaurar Padrões</span>
+            <span>{t('common.resetDefaults')}</span>
           </button>
 
           <button
@@ -1042,7 +1258,7 @@ export function SettingsModal({
             onMouseEnter={onHover}
             className="inline-flex h-8 items-center justify-center rounded-md bg-[#E8B84B] px-5 text-xs font-semibold text-[#0B1320] transition-colors hover:bg-[#F3C966] cursor-pointer"
           >
-            Concluir
+            {t('common.done')}
           </button>
         </div>
       </div>
