@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
+  ExternalLink,
   Maximize2,
+  Minimize2,
   Play,
   RotateCcw,
   RotateCw,
   Settings,
   Smartphone,
+  X,
 } from 'lucide-react';
 import { CockpitDamageOverlay } from './components/CockpitDamageOverlay';
 import {
@@ -291,6 +294,37 @@ function checkNeedsLandscape(): boolean {
   );
 }
 
+interface FullscreenDocument extends Document {
+  webkitFullscreenElement?: Element | null;
+  webkitFullscreenEnabled?: boolean;
+  webkitExitFullscreen?: () => Promise<void> | void;
+}
+
+interface FullscreenElement extends HTMLElement {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+}
+
+function getFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null;
+  const doc = document as FullscreenDocument;
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
+function isFullscreenApiAvailable(): boolean {
+  if (typeof document === 'undefined') return false;
+  const rootEl = document.documentElement as FullscreenElement;
+  return Boolean(rootEl.requestFullscreen || rootEl.webkitRequestFullscreen);
+}
+
+function detectStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = navigator as Navigator & { standalone?: boolean };
+  return (
+    window.matchMedia?.('(display-mode: standalone)').matches === true ||
+    nav.standalone === true
+  );
+}
+
 export default function App() {
   const { lang, numberLocale, t } = useI18n();
   const langRef = useRef(lang);
@@ -313,9 +347,14 @@ export default function App() {
   const settingsAutoPausedRef = useRef(false);
   const portraitAutoPausedRef = useRef(false);
   const isCapturingKeyRef = useRef(false);
+  const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const [isTouch, setIsTouch] = useState<boolean>(detectTouchDevice);
   const [needsLandscape, setNeedsLandscape] = useState<boolean>(checkNeedsLandscape);
   const [isPreview] = useState<boolean>(detectPreviewIframe);
+  const [isStandalonePwa] = useState<boolean>(detectStandalonePwa);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(getFullscreenElement()));
+  const [fullscreenNotice, setFullscreenNotice] = useState<'preview' | 'unsupported' | null>(null);
+  const fullscreenNoticeTimerRef = useRef<number | null>(null);
   const [showLore, setShowLore] = useState(false);
   const [loreTab, setLoreTab] = useState<'mission' | 'sentinels'>('mission');
   const [showTutorial, setShowTutorial] = useState(false);
@@ -406,20 +445,124 @@ export default function App() {
     engineRef.current?.setLanguage(lang);
   }, [lang]);
 
-  const tryEnterFullscreen = useCallback(async () => {
-    try {
-      const rootEl = document.documentElement;
-      if (rootEl.requestFullscreen && !document.fullscreenElement) {
-        await rootEl.requestFullscreen().catch(() => {});
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const active = Boolean(getFullscreenElement());
+      setIsFullscreen(active);
+      if (active) {
+        setFullscreenNotice(null);
       }
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+      if (fullscreenNoticeTimerRef.current !== null) {
+        window.clearTimeout(fullscreenNoticeTimerRef.current);
+        fullscreenNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const triggerFullscreenNotice = useCallback((kind: 'preview' | 'unsupported') => {
+    setFullscreenNotice(kind);
+    if (fullscreenNoticeTimerRef.current !== null) {
+      window.clearTimeout(fullscreenNoticeTimerRef.current);
+    }
+    fullscreenNoticeTimerRef.current = window.setTimeout(() => {
+      setFullscreenNotice(null);
+      fullscreenNoticeTimerRef.current = null;
+    }, 6500);
+  }, []);
+
+  const tryEnterFullscreen = useCallback(async () => {
+    const doc = document as FullscreenDocument;
+    const apiDisabled =
+      doc.fullscreenEnabled === false && doc.webkitFullscreenEnabled !== true;
+
+    if (apiDisabled || !isFullscreenApiAvailable()) {
+      triggerFullscreenNotice(isPreview ? 'preview' : 'unsupported');
+      return;
+    }
+
+    const requestOnElement = async (el: FullscreenElement | null): Promise<boolean> => {
+      if (!el) return false;
+      if (el.requestFullscreen) {
+        try {
+          await el.requestFullscreen({ navigationUI: 'hide' });
+          return Boolean(getFullscreenElement());
+        } catch {
+          try {
+            await el.requestFullscreen();
+            return Boolean(getFullscreenElement());
+          } catch {
+            return false;
+          }
+        }
+      }
+      if (el.webkitRequestFullscreen) {
+        try {
+          const maybePromise = el.webkitRequestFullscreen();
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            await maybePromise;
+          } else {
+            await new Promise((resolve) => window.setTimeout(resolve, 60));
+          }
+          return Boolean(getFullscreenElement());
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    };
+
+    let entered = Boolean(getFullscreenElement());
+    if (!entered) {
+      entered = await requestOnElement(document.documentElement as FullscreenElement);
+      if (!entered) {
+        entered = await requestOnElement(rootContainerRef.current as FullscreenElement | null);
+      }
+    }
+
+    const active = Boolean(getFullscreenElement()) || entered;
+    setIsFullscreen(active);
+
+    if (active) {
+      setFullscreenNotice(null);
       const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
       if (orientation?.lock) {
         await orientation.lock('landscape').catch(() => {});
       }
-    } catch {
-      // Fullscreen / orientation lock not supported
+    } else {
+      triggerFullscreenNotice(isPreview ? 'preview' : 'unsupported');
     }
-  }, []);
+  }, [isPreview, triggerFullscreenNotice]);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    const activeEl = getFullscreenElement();
+    if (activeEl) {
+      const doc = document as FullscreenDocument;
+      try {
+        if (doc.exitFullscreen) {
+          await doc.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+      } catch {
+        // Ignore exit failure
+      }
+      const orientation = screen.orientation as { unlock?: () => void } | undefined;
+      try {
+        orientation?.unlock?.();
+      } catch {
+        // Ignore orientation unlock failure
+      }
+      setIsFullscreen(Boolean(getFullscreenElement()));
+      return;
+    }
+    await tryEnterFullscreen();
+  }, [tryEnterFullscreen]);
 
   const playHover = useCallback(() => {
     audioRef.current?.playUiHover();
@@ -750,7 +893,7 @@ export default function App() {
   });
 
   return (
-    <div className="fixed inset-0 overflow-hidden bg-[#0B1320]">
+    <div ref={rootContainerRef} className="fixed inset-0 overflow-hidden bg-[#0B1320]">
       <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#0B1320] text-[#F4EFE6]">
       {/* Isolated 60fps Game Canvas */}
       <div className="absolute inset-0">
@@ -769,7 +912,7 @@ export default function App() {
             className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B1320]/90 via-[#0B1320]/42 to-transparent"
           />
 
-          {/* Top-left settings button & preview-only fullscreen control (>= 44px touch target) */}
+          {/* Top-left settings button & fullscreen toggle (>= 44px touch target) */}
           <div className="relative z-10 flex items-center justify-start gap-2">
             <button
               type="button"
@@ -780,18 +923,23 @@ export default function App() {
             >
               <Settings className="h-5 w-5 transition-transform duration-200 group-hover:rotate-45" />
             </button>
-            {isPreview && (
+            {!isStandalonePwa && (
               <button
                 type="button"
                 onClick={() => {
                   audioRef.current?.playUiClick('tab');
-                  void tryEnterFullscreen();
+                  void handleToggleFullscreen();
                 }}
-                aria-label={t('title.fullscreenAria')}
+                aria-label={isFullscreen ? t('title.exitFullscreenAria') : t('title.fullscreenAria')}
+                aria-pressed={isFullscreen}
                 className="flex h-11 items-center gap-1.5 rounded-md border border-[#E8B84B]/30 bg-[#0B1320]/75 px-3 text-xs font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#132035] whitespace-nowrap cursor-pointer"
               >
-                <Maximize2 className="h-3.5 w-3.5" />
-                <span>{t('title.fullscreen')}</span>
+                {isFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+                <span>{isFullscreen ? t('title.exitFullscreen') : t('title.fullscreen')}</span>
               </button>
             )}
           </div>
@@ -1298,7 +1446,7 @@ export default function App() {
             {t('rotate.description')}
           </p>
 
-          {typeof document !== 'undefined' && Boolean(document.documentElement.requestFullscreen) && (
+          {!isStandalonePwa && (
             <button
               type="button"
               onClick={() => {
@@ -1311,6 +1459,40 @@ export default function App() {
               <span>{t('rotate.fullscreenBtn')}</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* FULLSCREEN BLOCKED / UNSUPPORTED NOTICE */}
+      {fullscreenNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-modal-panel fixed top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-[60] flex max-w-[min(92vw,30rem)] -translate-x-1/2 items-center gap-2.5 rounded-md border border-[#E8B84B]/45 bg-[#101B2D]/95 px-3.5 py-2.5 text-xs text-[#F4EFE6] shadow-2xl backdrop-blur-sm"
+        >
+          <span className="leading-snug">
+            {fullscreenNotice === 'preview'
+              ? t('fullscreen.blockedPreview')
+              : t('fullscreen.unsupported')}
+          </span>
+          {fullscreenNotice === 'preview' && typeof window !== 'undefined' && (
+            <a
+              href={window.location.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 rounded bg-[#E8B84B] px-2.5 py-1.5 text-[11px] font-semibold text-[#0B1320] transition-colors hover:bg-[#F3C966] whitespace-nowrap"
+            >
+              <span>{t('fullscreen.openNewTab')}</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => setFullscreenNotice(null)}
+            aria-label={t('common.cancel')}
+            className="shrink-0 rounded p-1 text-[#F4EFE6]/60 transition-colors hover:text-[#F4EFE6] cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
       </div>

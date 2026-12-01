@@ -30,6 +30,13 @@ const pt = {
   // Title Screen
   'title.fullscreen': 'Tela Cheia',
   'title.fullscreenAria': 'Tela cheia',
+  'title.exitFullscreen': 'Sair da Tela Cheia',
+  'title.exitFullscreenAria': 'Sair da tela cheia',
+  'fullscreen.blockedPreview':
+    'Tela cheia bloqueada neste preview. Abra o jogo em uma nova aba para ativar.',
+  'fullscreen.openNewTab': 'Abrir em nova aba',
+  'fullscreen.unsupported':
+    'Tela cheia automática indisponível neste navegador. No celular, adicione à Tela Inicial.',
   'title.tagline':
     'Pilote a sonda Solaris, esquive de investidas inimigas e colete centelhas para ativar a Sobrecarga.',
   'title.play': 'Jogar',
@@ -258,6 +265,13 @@ const en: Record<TranslationKey, string> = {
   // Title Screen
   'title.fullscreen': 'Fullscreen',
   'title.fullscreenAria': 'Fullscreen',
+  'title.exitFullscreen': 'Exit Fullscreen',
+  'title.exitFullscreenAria': 'Exit fullscreen',
+  'fullscreen.blockedPreview':
+    'Fullscreen is blocked in this preview frame. Open the game in a new tab to enable it.',
+  'fullscreen.openNewTab': 'Open in new tab',
+  'fullscreen.unsupported':
+    'Automatic fullscreen is unavailable in this browser. On mobile, add the app to your Home Screen.',
   'title.tagline':
     'Pilot the Solaris probe, evade Sentinel strikes, and collect Sparks to unleash Overdrive.',
   'title.play': 'Play',

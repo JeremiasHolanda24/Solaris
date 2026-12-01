@@ -3034,6 +3034,7 @@ export class SolarisEngine {
     window.addEventListener('resize', this.resize);
     window.addEventListener('orientationchange', this.resize);
     document.addEventListener('fullscreenchange', this.resize);
+    document.addEventListener('webkitfullscreenchange', this.resize);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     if (typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
       this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -3056,6 +3057,7 @@ export class SolarisEngine {
     window.removeEventListener('resize', this.resize);
     window.removeEventListener('orientationchange', this.resize);
     document.removeEventListener('fullscreenchange', this.resize);
+    document.removeEventListener('webkitfullscreenchange', this.resize);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
