@@ -96,7 +96,7 @@
   will-change: transform, opacity;
 }
 
-@keyframes cockpit-pressurize {
+@keyframes cockpit-pressurize-a {
   0% {
     opacity: 0;
   }
@@ -111,12 +111,22 @@
   }
 }
 
-.animate-cockpit-pressurize {
-  animation: cockpit-pressurize 1.35s cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: opacity;
+@keyframes cockpit-pressurize-b {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.92;
+  }
+  65% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
-@keyframes cockpit-scan-sweep {
+@keyframes cockpit-scan-sweep-a {
   0% {
     opacity: 0;
     transform: translate3d(0, 100%, 0);
@@ -133,29 +143,112 @@
   }
 }
 
-.animate-cockpit-scan-sweep {
-  animation: cockpit-scan-sweep 1.2s cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity;
-}
-
-@keyframes crack-seal-glow {
+@keyframes cockpit-scan-sweep-b {
   0% {
-    opacity: 0.95;
-    stroke-dashoffset: 0;
+    opacity: 0;
+    transform: translate3d(0, 100%, 0);
   }
-  35% {
-    opacity: 1;
-    stroke-dashoffset: 40;
+  16% {
+    opacity: 0.85;
+  }
+  82% {
+    opacity: 0.72;
   }
   100% {
     opacity: 0;
-    stroke-dashoffset: 260;
+    transform: translate3d(0, -100%, 0);
   }
 }
 
-.animate-crack-seal-glow {
-  stroke-dasharray: 260;
-  animation: crack-seal-glow 1.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+@keyframes crack-seal-glow-a {
+  0% {
+    opacity: 0.95;
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes crack-seal-glow-b {
+  0% {
+    opacity: 0.95;
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.cockpit-pressurize-layer {
+  opacity: 0;
+  will-change: opacity;
+}
+
+.cockpit-scan-layer {
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.cockpit-seal-layer {
+  opacity: 0;
+  will-change: opacity;
+}
+
+[data-repair-parity='a'] .cockpit-pressurize-layer {
+  animation: cockpit-pressurize-a 1.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-repair-parity='b'] .cockpit-pressurize-layer {
+  animation: cockpit-pressurize-b 1.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-repair-parity='a'] .cockpit-scan-layer {
+  animation: cockpit-scan-sweep-a 1.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-repair-parity='b'] .cockpit-scan-layer {
+  animation: cockpit-scan-sweep-b 1.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-sealed-stage='1'][data-seal-parity='a'] .cockpit-seal-stage-1,
+[data-sealed-stage='2'][data-seal-parity='a'] .cockpit-seal-stage-2,
+[data-sealed-stage='3'][data-seal-parity='a'] .cockpit-seal-stage-3 {
+  animation: crack-seal-glow-a 1.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-sealed-stage='1'][data-seal-parity='b'] .cockpit-seal-stage-1,
+[data-sealed-stage='2'][data-seal-parity='b'] .cockpit-seal-stage-2,
+[data-sealed-stage='3'][data-seal-parity='b'] .cockpit-seal-stage-3 {
+  animation: crack-seal-glow-b 1.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cockpit-warning-layer {
+  opacity: 0;
+  will-change: opacity;
+}
+
+[data-warning='slow'] .cockpit-warning-layer {
+  animation: warning-pulse 1.55s ease-in-out infinite;
+}
+
+[data-warning='fast'] .cockpit-warning-layer {
+  animation: warning-pulse 0.85s ease-in-out infinite;
+}
+
+.cockpit-crack-layer {
+  opacity: 0;
+  will-change: opacity;
+}
+
+[data-stage1='1'] .cockpit-crack-stage-1,
+[data-stage2='1'] .cockpit-crack-stage-2,
+[data-stage3='1'] .cockpit-crack-stage-3 {
+  opacity: 1;
 }
 
 @keyframes hull-diamond-pulse {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Profiler, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -896,7 +896,7 @@ export default function App() {
     <div ref={rootContainerRef} className="fixed inset-0 overflow-hidden bg-[#0B1320]">
       <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#0B1320] text-[#F4EFE6]">
       {/* Isolated 60fps Game Canvas */}
-      <div className="absolute inset-0">
+      <div className="absolute inset-0 will-change-transform">
         <canvas
           ref={canvasRef}
           className={`block h-full w-full touch-none ${isPlaying && !isTouch ? 'cursor-none' : 'cursor-default'}`}
@@ -1007,13 +1007,23 @@ export default function App() {
 
       {/* CRACKED COCKPIT GLASS, BLUISH PRESSURIZATION & PULSING RED WARNING LIGHT */}
       {!isTitle && !isCutscene && gameplaySettings.cockpitDamageFx && (
-        <CockpitDamageOverlay
-          hp={hud.hp}
-          maxHp={hud.maxHp}
-          warningActive={warningActive}
-          repairAnimRatio={hud.repairAnimRatio}
-          repairPulseId={hud.repairPulseId}
-        />
+        <Profiler
+          id="CockpitDamageOverlay"
+          onRender={(_id, phase, actualDuration, baseDuration) => {
+            if (import.meta.env.DEV && isDebugMode) {
+              console.log(
+                `[Perf][React] CockpitDamageOverlay (${phase}): actual=${actualDuration.toFixed(3)}ms base=${baseDuration.toFixed(3)}ms`
+              );
+            }
+          }}
+        >
+          <CockpitDamageOverlay
+            hp={hud.hp}
+            maxHp={hud.maxHp}
+            warningActive={warningActive}
+            repairPulseId={hud.repairPulseId}
+          />
+        </Profiler>
       )}
 
       {/* ACTIVE GAMEPLAY HUD (Low-occlusion, pointer-events-none, landscape safe-area insets) */}
@@ -1375,14 +1385,15 @@ export default function App() {
       {isDebugMode && fpsSample && (
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 rounded-sm border border-[#3EC1B0]/35 bg-[#0B1320]/80 px-2.5 py-0.5 font-mono text-[11px] leading-tight text-[#3EC1B0] backdrop-blur-[2px] whitespace-nowrap tabular-nums ${
+          className={`pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 rounded-sm border border-[#3EC1B0]/35 bg-[#0B1320]/90 px-2.5 py-0.5 font-mono text-[11px] leading-tight text-[#3EC1B0] whitespace-nowrap tabular-nums ${
             gameplaySettings.graphics.showFps
               ? 'bottom-[max(2.15rem,calc(env(safe-area-inset-bottom)+1.75rem))]'
               : 'bottom-[max(0.5rem,env(safe-area-inset-bottom))]'
           }`}
         >
-          upd {fpsSample.updateMs.toFixed(1)} ms · ren {fpsSample.renderMs.toFixed(1)} ms · FPS{' '}
-          {fpsSample.fps}
+          upd {fpsSample.updateMs.toFixed(1)} ms · ren {fpsSample.renderMs.toFixed(1)} ms · {t('fps.peak')}:{' '}
+          {fpsSample.peakFrameMs.toFixed(1)} ms
+          {fpsSample.peakCause ? ` · ${t('fps.cause')}: ${fpsSample.peakCause}` : ''} · FPS {fpsSample.fps}
         </div>
       )}
 
@@ -1390,7 +1401,7 @@ export default function App() {
       {gameplaySettings.graphics.showFps && fpsSample && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-1/2 z-30 -translate-x-1/2 rounded-sm border border-[#E8B84B]/20 bg-[#0B1320]/70 px-2.5 py-0.5 font-mono text-[11px] leading-tight text-[#F4EFE6]/80 backdrop-blur-[2px] whitespace-nowrap tabular-nums"
+          className="pointer-events-none absolute bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-1/2 z-30 -translate-x-1/2 rounded-sm border border-[#E8B84B]/20 bg-[#0B1320]/85 px-2.5 py-0.5 font-mono text-[11px] leading-tight text-[#F4EFE6]/80 whitespace-nowrap tabular-nums"
         >
           <span
             className={`font-semibold ${
@@ -1405,6 +1416,11 @@ export default function App() {
           </span>
           <span className="text-[#F4EFE6]/50"> · </span>
           <span>{fpsSample.frameMs.toFixed(1)} ms</span>
+          <span className="text-[#F4EFE6]/50"> · </span>
+          <span>
+            {t('fps.peak')}: {fpsSample.peakFrameMs.toFixed(1)} ms
+            {fpsSample.peakCause ? ` · ${t('fps.cause')}: ${fpsSample.peakCause}` : ''}
+          </span>
           <span className="text-[#F4EFE6]/50"> · </span>
           <span>
             Q: {t(`quality.short.${fpsSample.effectiveQuality}`)}

@@ -127,6 +127,8 @@ export interface Enemy {
   targetAngle: number;
   spin: number;
   phase?: number;
+  lastPhaseFx?: number;
+  phaseSparkTimer?: number;
   bossKind?: BossKind;
   patternIndex?: number;
   dashHitCooldown?: number;
@@ -282,6 +284,8 @@ export interface GraphicsSettings {
 export interface FpsSample {
   fps: number;
   frameMs: number;
+  peakFrameMs: number;
+  peakCause: string | null;
   updateMs: number;
   renderMs: number;
   effectiveQuality: EffectiveQuality;

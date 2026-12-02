@@ -42,6 +42,7 @@ export class GameAudio {
   } | null = null;
 
   private voiceBuffers: Partial<Record<'hullLow' | 'hullCritical', AudioBuffer>> = {};
+  private voiceRawPromises: Partial<Record<'hullLow' | 'hullCritical', Promise<ArrayBuffer | null>>> = {};
   private voiceLoading = false;
   private uiClickRawPromise: Promise<ArrayBuffer | null> | null = null;
   private uiClickBuffer: AudioBuffer | null = null;
@@ -50,10 +51,41 @@ export class GameAudio {
   private activeWarningSource: AudioBufferSourceNode | null = null;
   private cutsceneMasterGain: GainNode | null = null;
   private cutsceneStopNodes: Array<{ stop: (when?: number) => void }> = [];
+  private sharedNoiseBuffer: AudioBuffer | null = null;
+
+  // Reusable filter nodes (wired source -> per-call gain -> reusableFilter -> bus)
+  private dashFilter: BiquadFilterNode | null = null;
+  private pressurizeBpFilter: BiquadFilterNode | null = null;
+  private pressurizeLpFilter: BiquadFilterNode | null = null;
+  private decompressionBpFilter: BiquadFilterNode | null = null;
+  private explosionLpFilter: BiquadFilterNode | null = null;
+  private warningLpFilter: BiquadFilterNode | null = null;
+  private uiClickBpFilter: BiquadFilterNode | null = null;
+  private pauseLpFilter: BiquadFilterNode | null = null;
+
+  private readonly sparkSfxTimes = new Float64Array(3);
+  private sparkSfxIdx = 0;
+  private lastSparkTriggerMs = -1000;
+  private readonly hitSfxTimes = new Float64Array(3);
+  private hitSfxIdx = 0;
+  private lastHitTriggerMs = -1000;
+  private readonly destroySfxTimes = new Float64Array(3);
+  private destroySfxIdx = 0;
+  private lastDestroyTriggerMs = -1000;
+  private lastDamageSfxTime = -1000;
+  private lastPressurizeSfxTime = -1000;
+  private onPerfMarker?: (marker: 'audioFetch' | 'decodeAudioData') => void;
 
   constructor() {
     if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      this.onPerfMarker?.('audioFetch');
       this.uiClickRawPromise = fetch('/assets/audio/ui_click.mp3')
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
+      this.voiceRawPromises.hullLow = fetch('/assets/audio/hull_low.mp3')
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
+      this.voiceRawPromises.hullCritical = fetch('/assets/audio/hull_critical.mp3')
         .then((res) => (res.ok ? res.arrayBuffer() : null))
         .catch(() => null);
     }
@@ -77,6 +109,10 @@ export class GameAudio {
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public setPerfMarkerCallback(cb?: (marker: 'audioFetch' | 'decodeAudioData') => void): void {
+    this.onPerfMarker = cb;
   }
 
   public getSettings(): AudioSettings {
@@ -155,6 +191,7 @@ export class GameAudio {
       this.sfxBus.gain.setValueAtTime(this.settings.sfx, this.ctx.currentTime);
       this.voiceBus.gain.setValueAtTime(this.settings.voice, this.ctx.currentTime);
       this.uiBus.gain.setValueAtTime(this.settings.ui, this.ctx.currentTime);
+      this.ensureReusableFilters(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -166,6 +203,96 @@ export class GameAudio {
       this.preloadUiClick(this.ctx);
     }
     return this.ctx;
+  }
+
+  private ensureReusableFilters(ctx: AudioContext): void {
+    const now = ctx.currentTime;
+    if (!this.dashFilter) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(700, now);
+      f.Q.setValueAtTime(1.8, now);
+      f.connect(this.getBus('sfx'));
+      this.dashFilter = f;
+    }
+    if (!this.pressurizeBpFilter) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(680, now);
+      f.Q.setValueAtTime(2.6, now);
+      f.connect(this.getBus('sfx'));
+      this.pressurizeBpFilter = f;
+    }
+    if (!this.pressurizeLpFilter) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.setValueAtTime(1400, now);
+      f.connect(this.getBus('sfx'));
+      this.pressurizeLpFilter = f;
+    }
+    if (!this.decompressionBpFilter) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(1400, now);
+      f.Q.setValueAtTime(2.2, now);
+      f.connect(this.getBus('sfx'));
+      this.decompressionBpFilter = f;
+    }
+    if (!this.explosionLpFilter) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.setValueAtTime(1800, now);
+      f.connect(this.getBus('sfx'));
+      this.explosionLpFilter = f;
+    }
+    if (!this.warningLpFilter) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.setValueAtTime(380, now);
+      f.connect(this.getBus('voice'));
+      this.warningLpFilter = f;
+    }
+    if (!this.uiClickBpFilter) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(2100, now);
+      f.Q.setValueAtTime(3.2, now);
+      f.connect(this.getBus('ui'));
+      this.uiClickBpFilter = f;
+    }
+    if (!this.pauseLpFilter) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.setValueAtTime(1400, now);
+      f.connect(this.getBus('ui'));
+      this.pauseLpFilter = f;
+    }
+  }
+
+  public warmUp(): void {
+    if (!this.ctx || this.muted || this.settings.master <= 0.001) return;
+    this.ensureReusableFilters(this.ctx);
+    this.getSharedNoiseBuffer(this.ctx);
+    if (!this.voiceLoading) {
+      this.preloadHullVoices(this.ctx);
+    }
+    if (!this.uiClickDecodePromise) {
+      this.preloadUiClick(this.ctx);
+    }
+  }
+
+  private getSharedNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.sharedNoiseBuffer && this.sharedNoiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.sharedNoiseBuffer;
+    }
+    const bufferSize = Math.floor(ctx.sampleRate * 1.6);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    this.sharedNoiseBuffer = buffer;
+    return buffer;
   }
 
   private getBus(channel: 'sfx' | 'voice' | 'ui'): AudioNode {
@@ -185,11 +312,24 @@ export class GameAudio {
     (Object.keys(urls) as Array<keyof typeof urls>).forEach((key) => {
       const url = urls[key];
       if (!url) return;
-      fetch(url)
-        .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error('Audio fetch failed'))))
-        .then((buf) => ctx.decodeAudioData(buf))
+      const rawPromise =
+        this.voiceRawPromises[key] ??
+        (() => {
+          this.onPerfMarker?.('audioFetch');
+          return fetch(url)
+            .then((res) => (res.ok ? res.arrayBuffer() : null))
+            .catch(() => null);
+        })();
+      rawPromise
+        .then((buf) => {
+          if (!buf) return null;
+          this.onPerfMarker?.('decodeAudioData');
+          return ctx.decodeAudioData(buf.slice(0));
+        })
         .then((decoded) => {
-          this.voiceBuffers[key] = decoded;
+          if (decoded) {
+            this.voiceBuffers[key] = decoded;
+          }
         })
         .catch(() => {
           // Ignore failed audio decode
@@ -200,12 +340,19 @@ export class GameAudio {
   private preloadUiClick(ctx: AudioContext): void {
     const rawPromise =
       this.uiClickRawPromise ??
-      fetch('/assets/audio/ui_click.mp3')
-        .then((res) => (res.ok ? res.arrayBuffer() : null))
-        .catch(() => null);
+      (() => {
+        this.onPerfMarker?.('audioFetch');
+        return fetch('/assets/audio/ui_click.mp3')
+          .then((res) => (res.ok ? res.arrayBuffer() : null))
+          .catch(() => null);
+      })();
 
     this.uiClickDecodePromise = rawPromise
-      .then((buf) => (buf ? ctx.decodeAudioData(buf.slice(0)) : null))
+      .then((buf) => {
+        if (!buf) return null;
+        this.onPerfMarker?.('decodeAudioData');
+        return ctx.decodeAudioData(buf.slice(0));
+      })
       .then((decoded) => {
         if (decoded) {
           this.uiClickBuffer = decoded;
@@ -256,7 +403,6 @@ export class GameAudio {
 
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
     const gain = ctx.createGain();
 
     osc.type = 'sawtooth';
@@ -264,17 +410,16 @@ export class GameAudio {
     osc.frequency.exponentialRampToValueAtTime(480, now + 0.09);
     osc.frequency.exponentialRampToValueAtTime(110, now + 0.18);
 
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(700, now);
-    filter.Q.setValueAtTime(1.8, now);
-
     gain.gain.setValueAtTime(0.001, now);
     gain.gain.linearRampToValueAtTime(0.1, now + 0.025);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
 
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.getBus('sfx'));
+    osc.connect(gain);
+    if (this.dashFilter) {
+      gain.connect(this.dashFilter);
+    } else {
+      gain.connect(this.getBus('sfx'));
+    }
 
     osc.start(now);
     osc.stop(now + 0.2);
@@ -283,6 +428,18 @@ export class GameAudio {
   public playHit(heavy: boolean): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
+
+    const perfNow = performance.now();
+    if (perfNow - this.lastHitTriggerMs < 30) {
+      return;
+    }
+    const oldest = this.hitSfxTimes[this.hitSfxIdx];
+    if (oldest > 0 && perfNow - oldest < 70) {
+      return;
+    }
+    this.lastHitTriggerMs = perfNow;
+    this.hitSfxTimes[this.hitSfxIdx] = perfNow;
+    this.hitSfxIdx = (this.hitSfxIdx + 1) % 3;
 
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -305,6 +462,18 @@ export class GameAudio {
   public playEnemyDestroy(size: 'small' | 'medium' | 'large'): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
+
+    const perfNow = performance.now();
+    if (perfNow - this.lastDestroyTriggerMs < 30) {
+      return;
+    }
+    const oldest = this.destroySfxTimes[this.destroySfxIdx];
+    if (oldest > 0 && perfNow - oldest < 200) {
+      return;
+    }
+    this.lastDestroyTriggerMs = perfNow;
+    this.destroySfxTimes[this.destroySfxIdx] = perfNow;
+    this.destroySfxIdx = (this.destroySfxIdx + 1) % 3;
 
     const now = ctx.currentTime;
     const dur = size === 'large' ? 0.28 : size === 'medium' ? 0.18 : 0.12;
@@ -341,9 +510,21 @@ export class GameAudio {
     chime.stop(now + dur);
   }
 
-  public playSparkPickup(combo: number): void {
+  public playSparkPickup(combo: number, count = 1): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
+
+    const perfNow = performance.now();
+    if (perfNow - this.lastSparkTriggerMs < 30) {
+      return;
+    }
+    const oldest = this.sparkSfxTimes[this.sparkSfxIdx];
+    if (oldest > 0 && perfNow - oldest < 120) {
+      return;
+    }
+    this.lastSparkTriggerMs = perfNow;
+    this.sparkSfxTimes[this.sparkSfxIdx] = perfNow;
+    this.sparkSfxIdx = (this.sparkSfxIdx + 1) % 3;
 
     const now = ctx.currentTime;
     const idx = Math.min(Math.max(0, combo - 1), PENTATONIC_HZ.length - 1);
@@ -356,7 +537,7 @@ export class GameAudio {
     osc.frequency.setValueAtTime(freq, now);
     osc.frequency.exponentialRampToValueAtTime(freq * 1.25, now + 0.09);
 
-    gain.gain.setValueAtTime(0.065, now);
+    gain.gain.setValueAtTime(count > 1 ? 0.072 : 0.065, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
 
     osc.connect(gain);
@@ -364,6 +545,24 @@ export class GameAudio {
 
     osc.start(now);
     osc.stop(now + 0.12);
+
+    // Short 2-oscillator chord when multiple sparks are collected in the same frame
+    if (count > 1) {
+      const harmFreq = PENTATONIC_HZ[Math.min(idx + 2, PENTATONIC_HZ.length - 1)];
+      const osc2 = ctx.createOscillator();
+      const gain2 = ctx.createGain();
+      osc2.type = 'triangle';
+      osc2.frequency.setValueAtTime(harmFreq, now + 0.015);
+      osc2.frequency.exponentialRampToValueAtTime(harmFreq * 1.2, now + 0.11);
+
+      gain2.gain.setValueAtTime(0.042, now + 0.015);
+      gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.125);
+
+      osc2.connect(gain2);
+      gain2.connect(this.getBus('sfx'));
+      osc2.start(now + 0.015);
+      osc2.stop(now + 0.13);
+    }
   }
 
   public playTelegraph(): void {
@@ -415,6 +614,10 @@ export class GameAudio {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
+    const perfNow = performance.now();
+    if (perfNow - this.lastDamageSfxTime < 60) return;
+    this.lastDamageSfxTime = perfNow;
+
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -460,58 +663,53 @@ export class GameAudio {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
+    const perfNow = performance.now();
+    if (perfNow - this.lastPressurizeSfxTime < 90) return;
+    this.lastPressurizeSfxTime = perfNow;
+
     const now = ctx.currentTime;
     const dur = 0.85;
 
-    // 1. Subtle pneumatic airlock pressurization hiss (soft bandpass noise sweeping inward)
-    const bufferSize = Math.floor(ctx.sampleRate * dur);
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * 0.55;
-    }
-
+    // 1. Subtle pneumatic airlock pressurization hiss (reuses pre-generated noise buffer & filter)
     const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(680, now);
-    filter.frequency.exponentialRampToValueAtTime(2150, now + 0.32);
-    filter.frequency.exponentialRampToValueAtTime(920, now + dur);
-    filter.Q.setValueAtTime(2.6, now);
+    noise.buffer = this.getSharedNoiseBuffer(ctx);
 
     const nGain = ctx.createGain();
     nGain.gain.setValueAtTime(0.001, now);
-    nGain.gain.linearRampToValueAtTime(0.036, now + 0.12);
-    nGain.gain.linearRampToValueAtTime(0.024, now + 0.45);
-    nGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    nGain.gain.linearRampToValueAtTime(0.02, now + 0.12);
+    nGain.gain.linearRampToValueAtTime(0.013, now + 0.45);
+    nGain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
 
-    noise.connect(filter);
-    filter.connect(nGain);
-    nGain.connect(this.getBus('sfx'));
-    noise.start(now);
-    noise.stop(now + dur + 0.02);
+    noise.connect(nGain);
+    if (this.pressurizeBpFilter) {
+      this.pressurizeBpFilter.frequency.cancelScheduledValues(now);
+      this.pressurizeBpFilter.frequency.setValueAtTime(680, now);
+      this.pressurizeBpFilter.frequency.exponentialRampToValueAtTime(2150, now + 0.32);
+      this.pressurizeBpFilter.frequency.exponentialRampToValueAtTime(920, now + dur);
+      nGain.connect(this.pressurizeBpFilter);
+    } else {
+      nGain.connect(this.getBus('sfx'));
+    }
+    noise.start(now, 0, dur + 0.02);
 
     // 2. Smooth ascending nanite-seal cabin pressure tone
     const sealOsc = ctx.createOscillator();
     const sealGain = ctx.createGain();
-    const sealLp = ctx.createBiquadFilter();
     sealOsc.type = 'triangle';
     sealOsc.frequency.setValueAtTime(246.94, now);
     sealOsc.frequency.exponentialRampToValueAtTime(493.88, now + 0.34);
     sealOsc.frequency.exponentialRampToValueAtTime(isFullHeal ? 739.99 : 659.25, now + 0.72);
 
-    sealLp.type = 'lowpass';
-    sealLp.frequency.setValueAtTime(1400, now);
-
     sealGain.gain.setValueAtTime(0.001, now);
     sealGain.gain.linearRampToValueAtTime(0.044, now + 0.08);
     sealGain.gain.exponentialRampToValueAtTime(0.001, now + 0.76);
 
-    sealOsc.connect(sealLp);
-    sealLp.connect(sealGain);
-    sealGain.connect(this.getBus('sfx'));
+    sealOsc.connect(sealGain);
+    if (this.pressurizeLpFilter) {
+      sealGain.connect(this.pressurizeLpFilter);
+    } else {
+      sealGain.connect(this.getBus('sfx'));
+    }
     sealOsc.start(now);
     sealOsc.stop(now + 0.78);
 
@@ -540,34 +738,26 @@ export class GameAudio {
     const now = ctx.currentTime;
     const dur = 1.12;
 
-    // Pressurized decompression hiss (bandpass-filtered noise)
-    const bufferSize = Math.floor(ctx.sampleRate * dur);
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * 0.7;
-    }
-
+    // Pressurized decompression hiss (reuses pre-generated noise buffer & filter)
     const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(1400, now);
-    filter.frequency.exponentialRampToValueAtTime(3200, now + dur);
-    filter.Q.setValueAtTime(2.2, now);
+    noise.buffer = this.getSharedNoiseBuffer(ctx);
 
     const nGain = ctx.createGain();
     nGain.gain.setValueAtTime(0.001, now);
-    nGain.gain.linearRampToValueAtTime(0.11, now + 0.08);
-    nGain.gain.linearRampToValueAtTime(0.14, now + dur * 0.85);
+    nGain.gain.linearRampToValueAtTime(0.077, now + 0.08);
+    nGain.gain.linearRampToValueAtTime(0.098, now + dur * 0.85);
     nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
-    noise.connect(filter);
-    filter.connect(nGain);
-    nGain.connect(this.getBus('sfx'));
-    noise.start(now);
-    noise.stop(now + dur + 0.02);
+    noise.connect(nGain);
+    if (this.decompressionBpFilter) {
+      this.decompressionBpFilter.frequency.cancelScheduledValues(now);
+      this.decompressionBpFilter.frequency.setValueAtTime(1400, now);
+      this.decompressionBpFilter.frequency.exponentialRampToValueAtTime(3200, now + dur);
+      nGain.connect(this.decompressionBpFilter);
+    } else {
+      nGain.connect(this.getBus('sfx'));
+    }
+    noise.start(now, 0, dur + 0.02);
 
     // Rising reactor overload whine
     const whine = ctx.createOscillator();
@@ -627,32 +817,25 @@ export class GameAudio {
     sub.start(now);
     sub.stop(now + 0.7);
 
-    // Filtered explosion blast noise
+    // Filtered explosion blast noise (reuses pre-generated noise buffer & filter)
     const dur = 0.55;
-    const bufferSize = Math.floor(ctx.sampleRate * dur);
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = Math.random() * 2 - 1;
-    }
-
     const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1800, now);
-    filter.frequency.exponentialRampToValueAtTime(160, now + dur);
+    noise.buffer = this.getSharedNoiseBuffer(ctx);
 
     const nGain = ctx.createGain();
     nGain.gain.setValueAtTime(0.18, now);
     nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
-    noise.connect(filter);
-    filter.connect(nGain);
-    nGain.connect(this.getBus('sfx'));
-    noise.start(now);
-    noise.stop(now + dur + 0.02);
+    noise.connect(nGain);
+    if (this.explosionLpFilter) {
+      this.explosionLpFilter.frequency.cancelScheduledValues(now);
+      this.explosionLpFilter.frequency.setValueAtTime(1800, now);
+      this.explosionLpFilter.frequency.exponentialRampToValueAtTime(160, now + dur);
+      nGain.connect(this.explosionLpFilter);
+    } else {
+      nGain.connect(this.getBus('sfx'));
+    }
+    noise.start(now, 0, dur + 0.02);
 
     // Celestial brass shimmer ring
     const chime = ctx.createOscillator();
@@ -709,21 +892,21 @@ export class GameAudio {
     notes.forEach((freq, idx) => {
       const start = now + idx * 0.16;
       const osc = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
       const gain = ctx.createGain();
 
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, start);
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(380, start);
 
       gain.gain.setValueAtTime(0.001, start);
       gain.gain.linearRampToValueAtTime(0.055, start + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.14);
 
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.getBus('voice'));
+      osc.connect(gain);
+      if (this.warningLpFilter) {
+        gain.connect(this.warningLpFilter);
+      } else {
+        gain.connect(this.getBus('voice'));
+      }
       osc.start(start);
       osc.stop(start + 0.15);
     });
@@ -787,7 +970,6 @@ export class GameAudio {
 
     // 1. Short metallic square click transient
     const clickOsc = ctx.createOscillator();
-    const clickFilter = ctx.createBiquadFilter();
     const clickGain = ctx.createGain();
 
     const clickFreq = variant === 'primary' ? 1180 : variant === 'tab' ? 1560 : 1340;
@@ -795,16 +977,15 @@ export class GameAudio {
     clickOsc.frequency.setValueAtTime(clickFreq, now);
     clickOsc.frequency.exponentialRampToValueAtTime(clickFreq * 0.42, now + 0.032);
 
-    clickFilter.type = 'bandpass';
-    clickFilter.frequency.setValueAtTime(2100, now);
-    clickFilter.Q.setValueAtTime(3.2, now);
-
     clickGain.gain.setValueAtTime(0.065, now);
     clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.036);
 
-    clickOsc.connect(clickFilter);
-    clickFilter.connect(clickGain);
-    clickGain.connect(this.getBus('ui'));
+    clickOsc.connect(clickGain);
+    if (this.uiClickBpFilter) {
+      clickGain.connect(this.uiClickBpFilter);
+    } else {
+      clickGain.connect(this.getBus('ui'));
+    }
     clickOsc.start(now);
     clickOsc.stop(now + 0.04);
 
@@ -879,7 +1060,6 @@ export class GameAudio {
 
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
     const gain = ctx.createGain();
 
     // Astrolabic brass ring lock / unlock sweep
@@ -887,16 +1067,16 @@ export class GameAudio {
     osc.frequency.setValueAtTime(opening ? 520 : 310, now);
     osc.frequency.exponentialRampToValueAtTime(opening ? 290 : 540, now + 0.16);
 
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1400, now);
-
     gain.gain.setValueAtTime(0.001, now);
     gain.gain.linearRampToValueAtTime(0.06, now + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
 
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.getBus('ui'));
+    osc.connect(gain);
+    if (this.pauseLpFilter) {
+      gain.connect(this.pauseLpFilter);
+    } else {
+      gain.connect(this.getBus('ui'));
+    }
     osc.start(now);
     osc.stop(now + 0.19);
   }
@@ -1084,14 +1264,8 @@ export class GameAudio {
     sub.stop(launchAt + 0.8);
 
     const dur = 1.45;
-    const bufferSize = Math.floor(ctx.sampleRate * dur);
-    const noiseBuf = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const ch = noiseBuf.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      ch[i] = (Math.random() * 2 - 1) * 0.65;
-    }
     const noise = ctx.createBufferSource();
-    noise.buffer = noiseBuf;
+    noise.buffer = this.getSharedNoiseBuffer(ctx);
     const nFilter = ctx.createBiquadFilter();
     nFilter.type = 'bandpass';
     nFilter.frequency.setValueAtTime(1800, launchAt);
@@ -1099,13 +1273,12 @@ export class GameAudio {
     nFilter.Q.setValueAtTime(1.1, launchAt);
     const nGain = ctx.createGain();
     nGain.gain.setValueAtTime(0.001, launchAt);
-    nGain.gain.linearRampToValueAtTime(0.14, launchAt + 0.06);
+    nGain.gain.linearRampToValueAtTime(0.091, launchAt + 0.06);
     nGain.gain.exponentialRampToValueAtTime(0.001, launchAt + dur);
     noise.connect(nFilter);
     nFilter.connect(nGain);
     nGain.connect(bus);
-    noise.start(launchAt);
-    noise.stop(launchAt + dur + 0.02);
+    noise.start(launchAt, 0, dur + 0.02);
 
     this.cutsceneStopNodes = [drone, drone2, sub, noise];
   }
