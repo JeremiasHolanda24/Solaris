@@ -16,6 +16,13 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
 };
 
 const PENTATONIC_HZ = [440, 493.88, 554.37, 659.25, 739.99, 880, 987.77, 1108.73];
+const OVERDRIVE_NOTES = [440, 554.37, 659.25, 880];
+const WAVE_CLEAR_NOTES = [523.25, 659.25, 783.99];
+const CHIMES_FULL_HEAL = [783.99, 1046.5];
+const CHIMES_PARTIAL_HEAL = [659.25, 987.77];
+const CRITICAL_WARN_NOTES = [138.59, 103.83];
+const LOW_WARN_NOTES = [138.59];
+const GAME_OVER_NOTES = [392.0, 349.23, 293.66, 220.0];
 
 function clamp01(val: number): number {
   if (!Number.isFinite(val)) return 1;
@@ -30,6 +37,7 @@ export class GameAudio {
   private uiBus: GainNode | null = null;
 
   private muted: boolean = false;
+  private temporaryMuted: boolean = false;
   private settings: AudioSettings = { ...DEFAULT_AUDIO_SETTINGS };
   private saveSettingsTimer: number | null = null;
   private lastHoverTime = 0;
@@ -74,7 +82,12 @@ export class GameAudio {
   private lastDestroyTriggerMs = -1000;
   private lastDamageSfxTime = -1000;
   private lastPressurizeSfxTime = -1000;
+  private lastShootTriggerMs = -1000;
   private onPerfMarker?: (marker: 'audioFetch' | 'decodeAudioData') => void;
+
+  private sfxBuffers = new Map<string, AudioBuffer>();
+  private sfxBuffersSampleRate = 0;
+  private sfxWarmed = false;
 
   constructor() {
     if (typeof window !== 'undefined' && typeof fetch === 'function') {
@@ -147,6 +160,7 @@ export class GameAudio {
       this.stopWarningVoice();
       this.stopPauseHum();
       this.stopCutsceneAudio();
+      this.silenceSfxPools();
     }
     this.applyBusGains();
     try {
@@ -161,18 +175,43 @@ export class GameAudio {
     return this.setMuted(!this.muted);
   }
 
+  public setTemporaryMuted(nextMuted: boolean): void {
+    if (this.temporaryMuted === nextMuted) return;
+    this.temporaryMuted = nextMuted;
+    if (nextMuted) {
+      this.stopWarningVoice();
+      this.stopPauseHum();
+      this.stopCutsceneAudio();
+      this.silenceSfxPools();
+      this.applyBusGains();
+      if (this.ctx && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+    } else {
+      this.applyBusGains();
+      if (!this.muted && this.settings.master > 0.001 && this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    }
+  }
+
   private applyBusGains(): void {
     if (!this.ctx || !this.masterBus || !this.sfxBus || !this.voiceBus || !this.uiBus) return;
     const now = this.ctx.currentTime;
-    const masterGain = this.muted ? 0 : this.settings.master;
-    this.masterBus.gain.setTargetAtTime(masterGain, now, 0.015);
+    const masterGain = this.muted || this.temporaryMuted ? 0 : this.settings.master;
+    if (masterGain === 0) {
+      this.masterBus.gain.cancelScheduledValues(now);
+      this.masterBus.gain.setValueAtTime(0, now);
+    } else {
+      this.masterBus.gain.setTargetAtTime(masterGain, now, 0.015);
+    }
     this.sfxBus.gain.setTargetAtTime(this.settings.sfx, now, 0.015);
     this.voiceBus.gain.setTargetAtTime(this.settings.voice, now, 0.015);
     this.uiBus.gain.setTargetAtTime(this.settings.ui, now, 0.015);
   }
 
   private ensureContext(): AudioContext | null {
-    if (this.muted || this.settings.master <= 0.001) return null;
+    if (this.muted || this.temporaryMuted || this.settings.master <= 0.001) return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
@@ -269,15 +308,196 @@ export class GameAudio {
     }
   }
 
-  public warmUp(): void {
-    if (!this.ctx || this.muted || this.settings.master <= 0.001) return;
-    this.ensureReusableFilters(this.ctx);
-    this.getSharedNoiseBuffer(this.ctx);
+  private silenceSfxPools(): void {
+    if (!this.ctx || !this.masterBus) return;
+    const now = this.ctx.currentTime;
+    this.masterBus.gain.cancelScheduledValues(now);
+    this.masterBus.gain.setValueAtTime(0, now);
+  }
+
+  private renderSweepIntoSamples(
+    out: Float32Array,
+    sampleRate: number,
+    type: 'sine' | 'triangle' | 'sawtooth' | 'square',
+    startFreq: number,
+    endFreq: number,
+    peakGain: number,
+    startOffset: number,
+    envDur: number,
+    freqDur: number
+  ): void {
+    const startIdx = Math.max(0, Math.floor(startOffset * sampleRate));
+    const totalSamples = Math.max(1, Math.floor(envDur * sampleRate));
+    const endIdx = Math.min(out.length, startIdx + totalSamples);
+    const freqRatio = Math.max(20, endFreq) / Math.max(20, startFreq);
+    const gainRatio = 0.0008 / Math.max(0.0008, peakGain);
+    const safeFreqDur = Math.max(0.001, freqDur);
+    const fadeSamples = Math.min(totalSamples, Math.max(1, Math.floor(sampleRate * 0.002)));
+    let phase = 0;
+
+    for (let i = startIdx; i < endIdx; i++) {
+      const localSample = i - startIdx;
+      const t = localSample / sampleRate;
+      const fFrac = Math.min(1, t / safeFreqDur);
+      const freq = Math.max(20, startFreq) * Math.pow(freqRatio, fFrac);
+      phase += freq / sampleRate;
+      phase -= Math.floor(phase);
+
+      let wave: number;
+      if (type === 'sine') {
+        wave = Math.sin(phase * Math.PI * 2);
+      } else if (type === 'triangle') {
+        const shifted = phase + 0.25;
+        wave = 4 * Math.abs(shifted - Math.floor(shifted) - 0.5) - 1;
+      } else if (type === 'sawtooth') {
+        wave = 2 * (phase - Math.floor(phase + 0.5));
+      } else {
+        wave = phase < 0.5 ? 1 : -1;
+      }
+
+      let env = Math.max(0.0008, peakGain) * Math.pow(gainRatio, t / envDur);
+      const rem = endIdx - 1 - i;
+      if (rem < fadeSamples) {
+        env *= rem / fadeSamples;
+      }
+      out[i] += wave * env;
+    }
+  }
+
+  private getOrBuildSfxBuffer(ctx: AudioContext, key: string): AudioBuffer {
+    if (this.sfxBuffersSampleRate !== ctx.sampleRate) {
+      this.sfxBuffers.clear();
+      this.sfxBuffersSampleRate = ctx.sampleRate;
+      this.sfxWarmed = false;
+    }
+    const existing = this.sfxBuffers.get(key);
+    if (existing) return existing;
+
+    const sr = ctx.sampleRate;
+    let totalDur = 0.1;
+
+    if (key === 'shoot_normal' || key === 'shoot_od') {
+      totalDur = 0.095;
+    } else if (key === 'hit_light' || key === 'hit_heavy') {
+      totalDur = 0.07;
+    } else if (key === 'destroy_small') {
+      totalDur = 0.125;
+    } else if (key === 'destroy_medium') {
+      totalDur = 0.185;
+    } else if (key === 'destroy_large') {
+      totalDur = 0.285;
+    } else if (key === 'telegraph') {
+      totalDur = 0.18;
+    } else if (key.startsWith('spark_chord_')) {
+      totalDur = 0.13;
+    } else if (key.startsWith('spark_')) {
+      totalDur = 0.115;
+    }
+
+    const buffer = ctx.createBuffer(1, Math.max(2, Math.ceil(totalDur * sr)), sr);
+    const data = buffer.getChannelData(0);
+
+    if (key === 'shoot_normal') {
+      this.renderSweepIntoSamples(data, sr, 'triangle', 620, 190, 0.06, 0, 0.09, 0.085);
+    } else if (key === 'shoot_od') {
+      this.renderSweepIntoSamples(data, sr, 'sawtooth', 760, 190, 0.075, 0, 0.09, 0.085);
+    } else if (key === 'hit_light') {
+      this.renderSweepIntoSamples(data, sr, 'square', 340, 85, 0.045, 0, 0.065, 0.06);
+    } else if (key === 'hit_heavy') {
+      this.renderSweepIntoSamples(data, sr, 'square', 240, 85, 0.07, 0, 0.065, 0.06);
+    } else if (key === 'destroy_small' || key === 'destroy_medium' || key === 'destroy_large') {
+      const dur = key === 'destroy_large' ? 0.28 : key === 'destroy_medium' ? 0.18 : 0.12;
+      const startFreq = key === 'destroy_large' ? 170 : key === 'destroy_medium' ? 230 : 310;
+      const subGain = key === 'destroy_large' ? 0.16 : 0.11;
+      this.renderSweepIntoSamples(data, sr, 'sine', startFreq, 42, subGain, 0, dur, dur);
+      this.renderSweepIntoSamples(
+        data,
+        sr,
+        'triangle',
+        startFreq * 2.4,
+        startFreq * 0.9,
+        0.055,
+        0,
+        dur * 0.85,
+        dur * 0.8
+      );
+    } else if (key === 'telegraph') {
+      this.renderSweepIntoSamples(data, sr, 'sine', 320, 640, 0.035, 0, 0.17, 0.16);
+    } else if (key.startsWith('spark_chord_')) {
+      const idx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, Number(key.slice(12)) || 0));
+      const freq = PENTATONIC_HZ[idx];
+      const harmFreq = PENTATONIC_HZ[Math.min(idx + 2, PENTATONIC_HZ.length - 1)];
+      this.renderSweepIntoSamples(data, sr, 'sine', freq, freq * 1.25, 0.072, 0, 0.11, 0.09);
+      this.renderSweepIntoSamples(
+        data,
+        sr,
+        'triangle',
+        harmFreq,
+        harmFreq * 1.2,
+        0.042,
+        0.015,
+        0.11,
+        0.095
+      );
+    } else if (key.startsWith('spark_')) {
+      const idx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, Number(key.slice(6)) || 0));
+      const freq = PENTATONIC_HZ[idx];
+      this.renderSweepIntoSamples(data, sr, 'sine', freq, freq * 1.25, 0.065, 0, 0.11, 0.09);
+    }
+
+    this.sfxBuffers.set(key, buffer);
+    return buffer;
+  }
+
+  private playSfxBuffer(ctx: AudioContext, buffer: AudioBuffer, playbackRate = 1): void {
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    if (playbackRate !== 1) {
+      src.playbackRate.value = playbackRate;
+    }
+    src.connect(this.getBus('sfx'));
+    src.start(ctx.currentTime);
+  }
+
+  public warmUp(allowCreate = false): void {
+    if (this.muted || this.settings.master <= 0.001) return;
+    const ctx = allowCreate ? this.ensureContext() : this.ctx;
+    if (!ctx) return;
+    this.ensureReusableFilters(ctx);
+    this.getSharedNoiseBuffer(ctx);
+    if (!this.sfxWarmed || this.sfxBuffersSampleRate !== ctx.sampleRate) {
+      const keys = [
+        'shoot_normal',
+        'shoot_od',
+        'hit_light',
+        'hit_heavy',
+        'destroy_small',
+        'destroy_medium',
+        'destroy_large',
+        'telegraph',
+      ];
+      for (let i = 0; i < keys.length; i++) {
+        this.getOrBuildSfxBuffer(ctx, keys[i]);
+      }
+      for (let i = 0; i < PENTATONIC_HZ.length; i++) {
+        this.getOrBuildSfxBuffer(ctx, `spark_${i}`);
+        this.getOrBuildSfxBuffer(ctx, `spark_chord_${i}`);
+      }
+      // Silent zero-gain AudioBufferSourceNode warmup to initialize WebAudio graph path
+      const warmupSrc = ctx.createBufferSource();
+      warmupSrc.buffer = this.getOrBuildSfxBuffer(ctx, 'hit_light');
+      const silentGain = ctx.createGain();
+      silentGain.gain.setValueAtTime(0, ctx.currentTime);
+      warmupSrc.connect(silentGain);
+      silentGain.connect(this.getBus('sfx'));
+      warmupSrc.start(ctx.currentTime);
+      this.sfxWarmed = true;
+    }
     if (!this.voiceLoading) {
-      this.preloadHullVoices(this.ctx);
+      this.preloadHullVoices(ctx);
     }
     if (!this.uiClickDecodePromise) {
-      this.preloadUiClick(this.ctx);
+      this.preloadUiClick(ctx);
     }
   }
 
@@ -372,29 +592,43 @@ export class GameAudio {
     this.ensureContext();
   }
 
+  public async suspend(): Promise<void> {
+    this.stopWarningVoice();
+    this.stopPauseHum();
+    this.silenceSfxPools();
+    if (this.ctx && this.ctx.state === 'running') {
+      try {
+        await this.ctx.suspend();
+      } catch {
+        // Ignore suspend error
+      }
+    }
+  }
+
+  public async resume(): Promise<void> {
+    if (this.muted || this.temporaryMuted || this.settings.master <= 0.001) return;
+    if (this.ctx && this.ctx.state === 'suspended') {
+      try {
+        await this.ctx.resume();
+      } catch {
+        // Ignore resume error
+      }
+    }
+  }
+
   public playShoot(overdrive: boolean): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const perfNow = performance.now();
+    if (perfNow - this.lastShootTriggerMs < 42) {
+      return;
+    }
+    this.lastShootTriggerMs = perfNow;
 
-    const baseFreq = overdrive ? 760 : 620;
-    const jitter = (Math.random() - 0.5) * 60;
-
-    osc.type = overdrive ? 'sawtooth' : 'triangle';
-    osc.frequency.setValueAtTime(baseFreq + jitter, now);
-    osc.frequency.exponentialRampToValueAtTime(190, now + 0.085);
-
-    gain.gain.setValueAtTime(overdrive ? 0.075 : 0.06, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-
-    osc.connect(gain);
-    gain.connect(this.getBus('sfx'));
-
-    osc.start(now);
-    osc.stop(now + 0.095);
+    const buffer = this.getOrBuildSfxBuffer(ctx, overdrive ? 'shoot_od' : 'shoot_normal');
+    const rate = 0.96 + Math.random() * 0.08;
+    this.playSfxBuffer(ctx, buffer, rate);
   }
 
   public playDash(): void {
@@ -441,22 +675,8 @@ export class GameAudio {
     this.hitSfxTimes[this.hitSfxIdx] = perfNow;
     this.hitSfxIdx = (this.hitSfxIdx + 1) % 3;
 
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(heavy ? 240 : 340, now);
-    osc.frequency.exponentialRampToValueAtTime(85, now + 0.06);
-
-    gain.gain.setValueAtTime(heavy ? 0.07 : 0.045, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
-
-    osc.connect(gain);
-    gain.connect(this.getBus('sfx'));
-
-    osc.start(now);
-    osc.stop(now + 0.07);
+    const buffer = this.getOrBuildSfxBuffer(ctx, heavy ? 'hit_heavy' : 'hit_light');
+    this.playSfxBuffer(ctx, buffer);
   }
 
   public playEnemyDestroy(size: 'small' | 'medium' | 'large'): void {
@@ -475,39 +695,14 @@ export class GameAudio {
     this.destroySfxTimes[this.destroySfxIdx] = perfNow;
     this.destroySfxIdx = (this.destroySfxIdx + 1) % 3;
 
-    const now = ctx.currentTime;
-    const dur = size === 'large' ? 0.28 : size === 'medium' ? 0.18 : 0.12;
-    const startFreq = size === 'large' ? 170 : size === 'medium' ? 230 : 310;
-
-    // Low thump
-    const sub = ctx.createOscillator();
-    const subGain = ctx.createGain();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(startFreq, now);
-    sub.frequency.exponentialRampToValueAtTime(42, now + dur);
-
-    subGain.gain.setValueAtTime(size === 'large' ? 0.16 : 0.11, now);
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-
-    sub.connect(subGain);
-    subGain.connect(this.getBus('sfx'));
-    sub.start(now);
-    sub.stop(now + dur + 0.01);
-
-    // Metallic overtone
-    const chime = ctx.createOscillator();
-    const chimeGain = ctx.createGain();
-    chime.type = 'triangle';
-    chime.frequency.setValueAtTime(startFreq * 2.4, now);
-    chime.frequency.exponentialRampToValueAtTime(startFreq * 0.9, now + dur * 0.8);
-
-    chimeGain.gain.setValueAtTime(0.055, now);
-    chimeGain.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.85);
-
-    chime.connect(chimeGain);
-    chimeGain.connect(this.getBus('sfx'));
-    chime.start(now);
-    chime.stop(now + dur);
+    const key =
+      size === 'large'
+        ? 'destroy_large'
+        : size === 'medium'
+          ? 'destroy_medium'
+          : 'destroy_small';
+    const buffer = this.getOrBuildSfxBuffer(ctx, key);
+    this.playSfxBuffer(ctx, buffer);
   }
 
   public playSparkPickup(combo: number, count = 1): void {
@@ -526,65 +721,18 @@ export class GameAudio {
     this.sparkSfxTimes[this.sparkSfxIdx] = perfNow;
     this.sparkSfxIdx = (this.sparkSfxIdx + 1) % 3;
 
-    const now = ctx.currentTime;
     const idx = Math.min(Math.max(0, combo - 1), PENTATONIC_HZ.length - 1);
-    const freq = PENTATONIC_HZ[idx];
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.25, now + 0.09);
-
-    gain.gain.setValueAtTime(count > 1 ? 0.072 : 0.065, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-
-    osc.connect(gain);
-    gain.connect(this.getBus('sfx'));
-
-    osc.start(now);
-    osc.stop(now + 0.12);
-
-    // Short 2-oscillator chord when multiple sparks are collected in the same frame
-    if (count > 1) {
-      const harmFreq = PENTATONIC_HZ[Math.min(idx + 2, PENTATONIC_HZ.length - 1)];
-      const osc2 = ctx.createOscillator();
-      const gain2 = ctx.createGain();
-      osc2.type = 'triangle';
-      osc2.frequency.setValueAtTime(harmFreq, now + 0.015);
-      osc2.frequency.exponentialRampToValueAtTime(harmFreq * 1.2, now + 0.11);
-
-      gain2.gain.setValueAtTime(0.042, now + 0.015);
-      gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.125);
-
-      osc2.connect(gain2);
-      gain2.connect(this.getBus('sfx'));
-      osc2.start(now + 0.015);
-      osc2.stop(now + 0.13);
-    }
+    const key = count > 1 ? `spark_chord_${idx}` : `spark_${idx}`;
+    const buffer = this.getOrBuildSfxBuffer(ctx, key);
+    this.playSfxBuffer(ctx, buffer);
   }
 
   public playTelegraph(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(320, now);
-    osc.frequency.exponentialRampToValueAtTime(640, now + 0.16);
-
-    gain.gain.setValueAtTime(0.035, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
-
-    osc.connect(gain);
-    gain.connect(this.getBus('sfx'));
-
-    osc.start(now);
-    osc.stop(now + 0.18);
+    const buffer = this.getOrBuildSfxBuffer(ctx, 'telegraph');
+    this.playSfxBuffer(ctx, buffer);
   }
 
   public playOverdrive(): void {
@@ -592,8 +740,8 @@ export class GameAudio {
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const notes = [440, 554.37, 659.25, 880];
-    notes.forEach((freq, i) => {
+    for (let i = 0; i < OVERDRIVE_NOTES.length; i++) {
+      const freq = OVERDRIVE_NOTES[i];
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
@@ -607,7 +755,7 @@ export class GameAudio {
       gain.connect(this.getBus('sfx'));
       osc.start(t);
       osc.stop(t + 0.34);
-    });
+    }
   }
 
   public playPlayerDamage(): void {
@@ -641,8 +789,8 @@ export class GameAudio {
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const chord = [523.25, 659.25, 783.99];
-    chord.forEach((freq, i) => {
+    for (let i = 0; i < WAVE_CLEAR_NOTES.length; i++) {
+      const freq = WAVE_CLEAR_NOTES[i];
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -656,7 +804,7 @@ export class GameAudio {
       gain.connect(this.getBus('sfx'));
       osc.start(t);
       osc.stop(t + 0.37);
-    });
+    }
   }
 
   public playHullPressurize(isFullHeal = false): void {
@@ -714,8 +862,9 @@ export class GameAudio {
     sealOsc.stop(now + 0.78);
 
     // 3. Delicate crystalline seal confirmation chimes staggered across progressive repair
-    const chimes = isFullHeal ? [783.99, 1046.5] : [659.25, 987.77];
-    chimes.forEach((freq, idx) => {
+    const chimes = isFullHeal ? CHIMES_FULL_HEAL : CHIMES_PARTIAL_HEAL;
+    for (let idx = 0; idx < chimes.length; idx++) {
+      const freq = chimes[idx];
       const t = now + 0.16 + idx * 0.24;
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
@@ -728,7 +877,7 @@ export class GameAudio {
       g.connect(this.getBus('sfx'));
       osc.start(t);
       osc.stop(t + 0.34);
-    });
+    }
   }
 
   public playDecompression(): void {
@@ -888,8 +1037,9 @@ export class GameAudio {
     const now = ctx.currentTime;
 
     // 1. Subtle low hull alert pulse before the voice line
-    const notes = critical ? [138.59, 103.83] : [138.59];
-    notes.forEach((freq, idx) => {
+    const notes = critical ? CRITICAL_WARN_NOTES : LOW_WARN_NOTES;
+    for (let idx = 0; idx < notes.length; idx++) {
+      const freq = notes[idx];
       const start = now + idx * 0.16;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -909,7 +1059,7 @@ export class GameAudio {
       }
       osc.start(start);
       osc.stop(start + 0.15);
-    });
+    }
 
     // 2. Play the hull warning voice clip
     const clipKey = critical ? 'hullCritical' : 'hullLow';
@@ -992,9 +1142,10 @@ export class GameAudio {
     // 2. Soft sine tail
     const baseHz = variant === 'primary' ? 440 : variant === 'tab' ? 587.33 : 493.88;
     const tailDur = variant === 'primary' ? 0.19 : 0.12;
-    const freqs = variant === 'primary' ? [baseHz, baseHz * 1.498] : [baseHz];
+    const count = variant === 'primary' ? 2 : 1;
 
-    freqs.forEach((freq, idx) => {
+    for (let idx = 0; idx < count; idx++) {
+      const freq = idx === 0 ? baseHz : baseHz * 1.498;
       const hum = ctx.createOscillator();
       const hGain = ctx.createGain();
       hum.type = 'sine';
@@ -1008,7 +1159,7 @@ export class GameAudio {
       hGain.connect(this.getBus('ui'));
       hum.start(now + idx * 0.02);
       hum.stop(now + tailDur + 0.015);
-    });
+    }
   }
 
   public playUiClick(variant: 'primary' | 'secondary' | 'tab' = 'secondary'): void {
@@ -1152,8 +1303,8 @@ export class GameAudio {
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const notes = [392.0, 349.23, 293.66, 220.0];
-    notes.forEach((freq, i) => {
+    for (let i = 0; i < GAME_OVER_NOTES.length; i++) {
+      const freq = GAME_OVER_NOTES[i];
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
@@ -1167,7 +1318,7 @@ export class GameAudio {
       gain.connect(this.getBus('sfx'));
       osc.start(t);
       osc.stop(t + 0.38);
-    });
+    }
   }
 
   public stopCutsceneAudio(): void {

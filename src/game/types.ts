@@ -14,6 +14,10 @@ export type EnemyType =
   | 'BASTION'
   | 'SPLITTER'
   | 'MINI_SCOUT'
+  | 'WRAITH'
+  | 'LANCER'
+  | 'AEGIS'
+  | 'PRISM'
   | 'MINI_BOSS'
   | 'BOSS';
 

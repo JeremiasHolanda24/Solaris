@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Gamepad2,
+  Gauge,
   Keyboard,
   Move,
   RotateCcw,
@@ -60,6 +61,7 @@ interface SettingsModalProps {
   onHover: () => void;
   onPlayTabSound?: () => void;
   onCaptureKeyChange?: (capturing: boolean) => void;
+  onOpenBenchmark: () => void;
 }
 
 interface SmoothSliderRowProps {
@@ -348,6 +350,7 @@ export function SettingsModal({
   onHover,
   onPlayTabSound,
   onCaptureKeyChange,
+  onOpenBenchmark,
 }: SettingsModalProps) {
   const { lang, setLang, t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
@@ -954,6 +957,30 @@ export function SettingsModal({
                     })
                   }
                 />
+              </div>
+
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={onOpenBenchmark}
+                  onMouseEnter={onHover}
+                  className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-md border border-[#E8B84B]/35 bg-[#132035] px-3.5 py-2.5 text-left transition-colors hover:border-[#E8B84B] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Gauge className="h-4 w-4 shrink-0 text-[#E8B84B]" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#F4EFE6] truncate">
+                        {t('settings.benchmarkBtn')}
+                      </div>
+                      <div className="text-[10px] text-[#F4EFE6]/60 truncate">
+                        {t('settings.benchmarkSub')}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-xs font-semibold text-[#E8B84B] whitespace-nowrap">
+                    {t('bench.start')} ›
+                  </span>
+                </button>
               </div>
             </section>
           </div>

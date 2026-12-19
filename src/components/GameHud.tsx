@@ -2,7 +2,18 @@ import { memo } from 'react';
 import { Pause, Play, Settings, Zap } from 'lucide-react';
 import { BossKind, TouchPoint, UPGRADE_CATALOG, UpgradeId } from '../game/types';
 import { useI18n } from '../i18n';
-import { UPGRADE_VISUALS } from './UpgradeModal';
+import { UPGRADE_VISUALS } from './upgradeVisuals';
+
+const numberFormatCache = new Map<string, Intl.NumberFormat>();
+
+function formatScoreNumber(value: number, locale: string): string {
+  let fmt = numberFormatCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale);
+    numberFormatCache.set(locale, fmt);
+  }
+  return fmt.format(value);
+}
 
 interface ScoreComboHudProps {
   score: number;
@@ -27,7 +38,7 @@ export const ScoreComboHud = memo(function ScoreComboHud({
     >
       <div className="flex items-baseline gap-2 sm:gap-3 min-w-0 max-w-full">
         <span className="font-mono text-xl sm:text-3xl font-semibold tracking-tight text-[#F4EFE6] tabular-nums truncate">
-          {score.toLocaleString(numberLocale)}
+          {formatScoreNumber(score, numberLocale)}
         </span>
         {combo > 1 && (
           <span className="shrink-0 font-mono text-xs sm:text-sm font-semibold text-[#E8B84B] tabular-nums">
@@ -45,7 +56,7 @@ export const ScoreComboHud = memo(function ScoreComboHud({
 
       {highScore > 0 && (
         <div className="hidden sm:block max-w-full truncate text-xs text-[#F4EFE6]/55 tabular-nums">
-          {t('title.highScore')} {highScore.toLocaleString(numberLocale)}
+          {t('title.highScore')} {formatScoreNumber(highScore, numberLocale)}
         </div>
       )}
     </div>
@@ -102,26 +113,29 @@ export const WaveOverdriveHud = memo(function WaveOverdriveHud({
           style={{ transform: `scaleX(${Math.max(0, Math.min(1, overdriveRatio))})` }}
         />
       </div>
-      {warningActive && (
-        <div
-          role="status"
-          className={`mt-0.5 flex items-center justify-center gap-1.5 max-w-full min-w-0 font-mono text-[10px] sm:text-[11px] font-semibold tracking-wider whitespace-nowrap ${
-            isCriticalHp
-              ? 'text-[#FF6B5A] animate-warning-pulse-fast'
-              : 'text-[#FFB347] animate-warning-pulse-slow'
+      <div
+        role={warningActive ? 'status' : undefined}
+        aria-hidden={!warningActive}
+        className={
+          warningActive
+            ? `mt-0.5 flex items-center justify-center gap-1.5 max-w-full min-w-0 font-mono text-[10px] sm:text-[11px] font-semibold tracking-wider whitespace-nowrap ${
+                isCriticalHp
+                  ? 'text-[#FF6B5A] animate-warning-pulse-fast'
+                  : 'text-[#FFB347] animate-warning-pulse-slow'
+              }`
+            : 'hidden'
+        }
+      >
+        <span
+          className={`h-2 w-2 shrink-0 rounded-full ${
+            isCriticalHp ? 'bg-[#FF4B3A]' : 'bg-[#FF9F43]'
           }`}
-        >
-          <span
-            className={`h-2 w-2 shrink-0 rounded-full ${
-              isCriticalHp ? 'bg-[#FF4B3A]' : 'bg-[#FF9F43]'
-            }`}
-            aria-hidden="true"
-          />
-          <span className="min-w-0 truncate">
-            {isCriticalHp ? t('hud.warningCritical') : t('hud.cautionLow')}
-          </span>
-        </div>
-      )}
+          aria-hidden="true"
+        />
+        <span className="min-w-0 truncate">
+          {isCriticalHp ? t('hud.warningCritical') : t('hud.cautionLow')}
+        </span>
+      </div>
     </div>
   );
 });
@@ -166,29 +180,21 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
             const active = idx < hp;
             const isJustRepaired = repairActive && idx === hp - 1;
             const isPartialCharging = !active && idx === hp && hullHealProgress > 0.01;
+            const activeClipTop = isJustRepaired ? clipTop : partialClipTop;
             return (
               <svg
-                key={isJustRepaired ? `${idx}-repair-${repairPulseId}` : idx}
+                key={idx}
                 viewBox="0 0 16 16"
                 className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${
                   isJustRepaired ? 'animate-hull-diamond-repair' : ''
                 }`}
                 aria-hidden="true"
               >
-                {isJustRepaired && (
-                  <defs>
-                    <clipPath id={`repair-fill-${idx}-${repairPulseId}`}>
-                      <rect x="0" y={clipTop} width="16" height={16 - clipTop} />
-                    </clipPath>
-                  </defs>
-                )}
-                {isPartialCharging && (
-                  <defs>
-                    <clipPath id={`partial-fill-${idx}`}>
-                      <rect x="0" y={partialClipTop} width="16" height={16 - partialClipTop} />
-                    </clipPath>
-                  </defs>
-                )}
+                <defs>
+                  <clipPath id={`hull-fill-${idx}`}>
+                    <rect x="0" y={activeClipTop} width="16" height={16 - activeClipTop} />
+                  </clipPath>
+                </defs>
                 <polygon
                   points="8,1 15,8 8,15 1,8"
                   fill={
@@ -215,20 +221,12 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
                   }
                   strokeWidth="1.4"
                 />
-                {isJustRepaired && (
-                  <polygon
-                    points="8,1 15,8 8,15 1,8"
-                    fill={repairProgress > 0.8 ? '#E8B84B' : '#5CE1FF'}
-                    clipPath={`url(#repair-fill-${idx}-${repairPulseId})`}
-                  />
-                )}
-                {isPartialCharging && (
-                  <polygon
-                    points="8,1 15,8 8,15 1,8"
-                    fill="#5CE1FF"
-                    clipPath={`url(#partial-fill-${idx})`}
-                  />
-                )}
+                <polygon
+                  points="8,1 15,8 8,15 1,8"
+                  fill={isJustRepaired && repairProgress > 0.8 ? '#E8B84B' : '#5CE1FF'}
+                  fillOpacity={isJustRepaired || isPartialCharging ? 1 : 0}
+                  clipPath={`url(#hull-fill-${idx})`}
+                />
               </svg>
             );
           })}
@@ -245,21 +243,23 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
           {hp}/{maxHp}
         </span>
       </div>
-      {repairActive && (
-        <div className="flex items-center gap-1.5 max-w-full min-w-0" role="status">
-          <span className="min-w-0 truncate font-mono text-[9px] sm:text-[10px] font-semibold tracking-wider text-[#7AE4FF]">
-            {t('hud.repairingHull')}
-          </span>
-          <div className="h-1 w-12 sm:w-16 shrink-0 overflow-hidden rounded-xs bg-[#0E2438] border border-[#5CE1FF]/35">
-            <div
-              className="h-full origin-left bg-[#7AE4FF] transition-transform duration-75"
-              style={{
-                transform: `scaleX(${Math.max(0.05, Math.min(1, 1 - repairAnimRatio))})`,
-              }}
-            />
-          </div>
+      <div
+        className={repairActive ? 'flex items-center gap-1.5 max-w-full min-w-0' : 'hidden'}
+        role={repairActive ? 'status' : undefined}
+        aria-hidden={!repairActive}
+      >
+        <span className="min-w-0 truncate font-mono text-[9px] sm:text-[10px] font-semibold tracking-wider text-[#7AE4FF]">
+          {t('hud.repairingHull')}
+        </span>
+        <div className="h-1 w-12 sm:w-16 shrink-0 overflow-hidden rounded-xs bg-[#0E2438] border border-[#5CE1FF]/35">
+          <div
+            className="h-full origin-left bg-[#7AE4FF] transition-transform duration-75"
+            style={{
+              transform: `scaleX(${Math.max(0.05, Math.min(1, 1 - repairAnimRatio))})`,
+            }}
+          />
         </div>
-      )}
+      </div>
     </div>
   );
 });
@@ -309,16 +309,22 @@ export const HudActionButtons = memo(function HudActionButtons({
 });
 
 interface WaveBannerHudProps {
+  visible: boolean;
   waveBanner: string;
   hudScale: number;
 }
 
 export const WaveBannerHud = memo(function WaveBannerHud({
+  visible,
   waveBanner,
   hudScale,
 }: WaveBannerHudProps) {
   return (
-    <div className="self-center text-center max-w-full px-2" style={{ zoom: hudScale }}>
+    <div
+      className={visible ? 'self-center text-center max-w-full px-2' : 'hidden'}
+      style={{ zoom: hudScale }}
+      aria-hidden={!visible}
+    >
       <div className="font-display text-2xl sm:text-3xl tracking-[0.22em] text-[#E8B84B] truncate">
         {waveBanner}
       </div>
@@ -452,13 +458,15 @@ export const MobileControlsHud = memo(function MobileControlsHud({
 });
 
 interface BossHealthBarHudProps {
-  bossKind: BossKind;
+  visible: boolean;
+  bossKind: BossKind | null;
   bossHpRatio: number;
   bossPhase: number;
   hudScale: number;
 }
 
 export const BossHealthBarHud = memo(function BossHealthBarHud({
+  visible,
   bossKind,
   bossHpRatio,
   bossPhase,
@@ -471,8 +479,13 @@ export const BossHealthBarHud = memo(function BossHealthBarHud({
 
   return (
     <div
-      className="self-center flex flex-col items-center gap-1 w-56 sm:w-80 max-w-full"
+      className={
+        visible && bossKind !== null
+          ? 'self-center flex flex-col items-center gap-1 w-56 sm:w-80 max-w-full'
+          : 'hidden'
+      }
       style={{ zoom: hudScale }}
+      aria-hidden={!visible || bossKind === null}
     >
       <div className="flex items-center justify-between w-full gap-2 text-[10px] sm:text-xs font-mono tracking-wider">
         <span
@@ -562,15 +575,19 @@ export const UpgradesHud = memo(function UpgradesHud({
           <div
             key={item.id}
             title={`${t(meta.nameKey)} (${item.level})`}
-            className={`relative flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-xs border bg-[#0B1320]/80 ${
+            className={`relative flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-[2px] border bg-gradient-to-b from-[#152238]/92 to-[#0B1320]/92 ${
               item.isSuperior
-                ? 'border-[#FF7B66]/45 text-[#FF7B66]'
-                : 'border-[#E8B84B]/35 text-[#E8B84B]'
+                ? 'border-[#FF7B66]/55 text-[#FF7B66]'
+                : 'border-[#E8B84B]/42 text-[#E8B84B]'
             }`}
           >
             <Icon className="h-3.5 w-3.5" />
             {item.level > 1 && (
-              <span className="absolute -bottom-0.5 -right-0.5 rounded-xs bg-[#101B2D] px-0.5 font-mono text-[8px] font-bold leading-none text-[#F4EFE6]">
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 rounded-[1px] border bg-[#0B1422] px-0.5 font-mono text-[8px] font-bold leading-none tabular-nums text-[#F4EFE6] ${
+                  item.isSuperior ? 'border-[#FF7B66]/45' : 'border-[#E8B84B]/40'
+                }`}
+              >
                 {item.level}
               </span>
             )}

@@ -117,6 +117,74 @@ export const LORE_ENTRIES: LoreEntry[] = [
     },
     imageSrc: '/src/assets/images/solaris_enemy_splitter.png',
   },
+  {
+    id: 'sentinel-wraith',
+    category: 'sentinels',
+    title: {
+      pt: 'Espectro',
+      en: 'Wraith',
+    },
+    classification: {
+      pt: 'Interceptador Fantasma · Onda 11+',
+      en: 'Phantom Interceptor · Wave 11+',
+    },
+    summary: {
+      pt: 'Evolução de segunda geração com asas em crescente e propulsores violeta. Executa aproximações sinuosas em alta velocidade para desviar de rajadas frontais.',
+      en: 'Second-generation crescent-wing hunter with violet thrusters. Weaves along tight sinusoidal arcs at high speed to evade head-on volleys.',
+    },
+    imageSrc: '/src/assets/images/solaris_enemy_wraith_1797594193326.jpg',
+  },
+  {
+    id: 'sentinel-lancer',
+    category: 'sentinels',
+    title: {
+      pt: 'Lanceiro',
+      en: 'Lancer',
+    },
+    classification: {
+      pt: 'Caça de Precisão · Onda 11+',
+      en: 'Rail Sniper · Wave 11+',
+    },
+    summary: {
+      pt: 'Sucessor do Investida equipado com canhões duplos de trilho coral. Suspende os propulsores ao travar a mira para disparar duas lanças de plasma em alta velocidade.',
+      en: 'Striker successor armed with twin coral rail prongs. Locks its aiming line mid-flight before firing a rapid twin-lance plasma burst.',
+    },
+    imageSrc: '/src/assets/images/solaris_enemy_lancer_1797594193613.jpg',
+  },
+  {
+    id: 'sentinel-aegis',
+    category: 'sentinels',
+    title: {
+      pt: 'Égide',
+      en: 'Aegis',
+    },
+    classification: {
+      pt: 'Dreadnought Orbital · Onda 11+',
+      en: 'Orbital Dreadnought · Wave 11+',
+    },
+    summary: {
+      pt: 'Plataforma octogonal de latão reforçado que substitui os antigos Bastiões após a 10ª onda. Orbita o combate disparando leques triplos de esferas de plasma.',
+      en: 'Heavy octagonal brass dreadnought that replaces older Bastions past Wave 10. Orbits at mid-range and unleashes three-orb plasma spreads.',
+    },
+    imageSrc: '/src/assets/images/solaris_enemy_aegis_1797594193680.jpg',
+  },
+  {
+    id: 'sentinel-prism',
+    category: 'sentinels',
+    title: {
+      pt: 'Prisma',
+      en: 'Prism',
+    },
+    classification: {
+      pt: 'Sentinela Cristalina · Onda 11+',
+      en: 'Crystalline Sentinel · Wave 11+',
+    },
+    summary: {
+      pt: 'Construído com lâminas de turquesa e um reator astrolábico central. Alterna rajadas em cruz de quatro pontas e colapsa liberando estilhaços de energia pura.',
+      en: 'Forged with turquoise diamond blades around a celestial prism core. Alternates four-way cross volleys and shatters into a radial plasma burst on collapse.',
+    },
+    imageSrc: '/src/assets/images/solaris_enemy_prism_1797594193391.jpg',
+  },
 ];
 
 export function getLoreText(text: LocalizedText, lang: Lang): string {

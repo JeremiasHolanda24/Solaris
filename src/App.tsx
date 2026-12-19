@@ -1,4 +1,4 @@
-import { Profiler, useCallback, useEffect, useRef, useState } from 'react';
+import { Profiler, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -23,12 +23,43 @@ import {
   WaveBannerHud,
   WaveOverdriveHud,
 } from './components/GameHud';
-import { SettingsModal } from './components/SettingsModal';
 import { TitleLockup } from './components/TitleLockup';
-import { TutorialModal } from './components/TutorialModal';
 import { UpgradeModal } from './components/UpgradeModal';
 import { LORE_ENTRIES, getLoreText } from './data/lore';
+
+import type { BenchmarkViewState } from './components/BenchmarkModal';
+
+const loadSettingsModal = () =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }));
+const loadTutorialModal = () =>
+  import('./components/TutorialModal').then((m) => ({ default: m.TutorialModal }));
+const loadBenchmarkModal = () =>
+  import('./components/BenchmarkModal').then((m) => ({ default: m.BenchmarkModal }));
+
+const SettingsModal = lazy(loadSettingsModal);
+const TutorialModal = lazy(loadTutorialModal);
+const BenchmarkModal = lazy(loadBenchmarkModal);
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS, GameAudio } from './game/audio';
+import {
+  BENCHMARK_DIAGNOSTIC_SCENES,
+  BENCHMARK_DIAGNOSTIC_SCENE_SEC,
+  BENCHMARK_ISOLATION_SCENE_SEC,
+  BENCHMARK_TOTAL_SEC,
+  BenchmarkProgress,
+  BenchmarkQualityChoice,
+  BenchmarkRunReport,
+  DiagnosticBenchmarkReport,
+  DiagnosticProgress,
+  IsolationBenchmarkReport,
+  IsolationProgress,
+  formatBenchmarkCause,
+  getAppVersion,
+  getBenchmarkQualities,
+  loadBenchmarkHistory,
+  saveBenchmarkRunToHistory,
+  saveDiagnosticRunToHistory,
+  saveIsolationRunToHistory,
+} from './game/benchmark';
 import { SolarisEngine } from './game/engine';
 import {
   DEFAULT_GAMEPLAY_SETTINGS,
@@ -339,7 +370,7 @@ export default function App() {
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(DEFAULT_AUDIO_SETTINGS);
   const [gameplaySettings, setGameplaySettings] = useState<GameplaySettings>(loadGameplaySettings);
   const [effectiveQuality, setEffectiveQuality] = useState<EffectiveQuality>(() =>
-    gameplaySettings.graphics.quality === 'auto' ? 'high' : gameplaySettings.graphics.quality
+    gameplaySettings.graphics.quality === 'auto' ? 'medium' : gameplaySettings.graphics.quality
   );
   const [showAutoQualityToast, setShowAutoQualityToast] = useState(false);
   const autoQualityToastTimerRef = useRef<number | null>(null);
@@ -366,6 +397,28 @@ export default function App() {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('debug') === '1';
   });
+  const [benchmarkView, setBenchmarkView] = useState<BenchmarkViewState>(() => {
+    if (typeof window === 'undefined') return 'closed';
+    return new URLSearchParams(window.location.search).get('benchmark') === '1'
+      ? 'setup'
+      : 'closed';
+  });
+  const [benchmarkSelection, setBenchmarkSelection] = useState<BenchmarkQualityChoice>('current');
+  const [benchmarkProgress, setBenchmarkProgress] = useState<BenchmarkProgress | null>(null);
+  const [benchmarkReport, setBenchmarkReport] = useState<BenchmarkRunReport | null>(null);
+  const [benchmarkHistory, setBenchmarkHistory] = useState<BenchmarkRunReport[]>(() =>
+    loadBenchmarkHistory()
+  );
+  const [isolationProgress, setIsolationProgress] = useState<IsolationProgress | null>(null);
+  const [isolationReport, setIsolationReport] = useState<IsolationBenchmarkReport | null>(null);
+  const [diagnosticProgress, setDiagnosticProgress] = useState<DiagnosticProgress | null>(null);
+  const [diagnosticReport, setDiagnosticReport] = useState<DiagnosticBenchmarkReport | null>(null);
+  const lastBenchModeRef = useRef<'full' | 'isolation' | 'diagnostic'>('full');
+  const [benchmarkAbortReason, setBenchmarkAbortReason] = useState<'cancelled' | 'hidden'>(
+    'cancelled'
+  );
+  const benchmarkSelectionRef = useRef<BenchmarkQualityChoice>(benchmarkSelection);
+  benchmarkSelectionRef.current = benchmarkSelection;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -426,10 +479,36 @@ export default function App() {
     window.addEventListener('resize', onOrientationOrResize);
     window.addEventListener('orientationchange', onOrientationOrResize);
 
+    const idleWin = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const preloadModalChunks = () => {
+      if (!tutorialDisabledRef.current) {
+        void loadTutorialModal();
+      }
+      if (new URLSearchParams(window.location.search).get('benchmark') === '1') {
+        void loadBenchmarkModal();
+      }
+    };
+    let idleId: number | null = null;
+    let idleTimeoutId: number | null = null;
+    if (typeof idleWin.requestIdleCallback === 'function') {
+      idleId = idleWin.requestIdleCallback(preloadModalChunks, { timeout: 2500 });
+    } else {
+      idleTimeoutId = window.setTimeout(preloadModalChunks, 1500);
+    }
+
     return () => {
       window.removeEventListener('touchstart', onFirstTouch);
       window.removeEventListener('resize', onOrientationOrResize);
       window.removeEventListener('orientationchange', onOrientationOrResize);
+      if (idleId !== null && typeof idleWin.cancelIdleCallback === 'function') {
+        idleWin.cancelIdleCallback(idleId);
+      }
+      if (idleTimeoutId !== null) {
+        window.clearTimeout(idleTimeoutId);
+      }
       if (autoQualityToastTimerRef.current !== null) {
         window.clearTimeout(autoQualityToastTimerRef.current);
         autoQualityToastTimerRef.current = null;
@@ -613,7 +692,7 @@ export default function App() {
       engineRef.current?.setGameplaySettings(next);
       if (partial.graphics?.quality !== undefined) {
         const nextEffective: EffectiveQuality =
-          next.graphics.quality === 'auto' ? 'high' : next.graphics.quality;
+          next.graphics.quality === 'auto' ? 'medium' : next.graphics.quality;
         setEffectiveQuality(nextEffective);
         setFpsSample((prev) => (prev ? { ...prev, effectiveQuality: nextEffective } : prev));
         setShowAutoQualityToast(false);
@@ -646,7 +725,7 @@ export default function App() {
     const nextGameplay = cloneDefaultGameplaySettings();
     setGameplaySettings(nextGameplay);
     const nextEffective: EffectiveQuality =
-      nextGameplay.graphics.quality === 'auto' ? 'high' : nextGameplay.graphics.quality;
+      nextGameplay.graphics.quality === 'auto' ? 'medium' : nextGameplay.graphics.quality;
     setEffectiveQuality(nextEffective);
     setFpsSample((prev) => (prev ? { ...prev, effectiveQuality: nextEffective } : prev));
     setShowAutoQualityToast(false);
@@ -695,6 +774,195 @@ export default function App() {
     }
   }, []);
 
+  const handleOpenBenchmark = useCallback(() => {
+    audioRef.current?.playUiClick('primary');
+    void loadBenchmarkModal();
+    setShowSettings(false);
+    setBenchmarkHistory(loadBenchmarkHistory());
+    setBenchmarkView('setup');
+  }, []);
+
+  const handleCloseBenchmark = useCallback(() => {
+    audioRef.current?.playUiClick('tab');
+    setBenchmarkView('closed');
+    setBenchmarkProgress(null);
+    setIsolationProgress(null);
+    setIsolationReport(null);
+    setDiagnosticProgress(null);
+    setDiagnosticReport(null);
+    if (settingsAutoPausedRef.current) {
+      settingsAutoPausedRef.current = false;
+      if (engineRef.current?.getState() === 'PAUSED') {
+        engineRef.current.togglePause();
+      }
+    }
+  }, []);
+
+  const handleStartBenchmark = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    audioRef.current?.playUiClick('primary');
+    settingsAutoPausedRef.current = false;
+    setShowSettings(false);
+    setShowLore(false);
+    setShowTutorial(false);
+    lastBenchModeRef.current = 'full';
+    setIsolationProgress(null);
+    setIsolationReport(null);
+    setDiagnosticProgress(null);
+    setDiagnosticReport(null);
+
+    const chosen = benchmarkSelectionRef.current;
+    const qualities = getBenchmarkQualities(chosen, effectiveQuality);
+    setBenchmarkProgress({
+      passIndex: 0,
+      passCount: qualities.length,
+      quality: qualities[0],
+      elapsedSec: 0,
+      totalSec: BENCHMARK_TOTAL_SEC,
+      inWarmup: true,
+      phase: 'warmup',
+    });
+    setBenchmarkView('running');
+
+    engine.startBenchmark({
+      qualities,
+      onProgress: (p) => {
+        setBenchmarkProgress(p);
+      },
+      onComplete: (results) => {
+        const nextReport: BenchmarkRunReport = {
+          id: `bench_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          timestampIso: new Date().toISOString(),
+          appVersion: getAppVersion(),
+          selection: chosen,
+          results,
+        };
+        const updatedHistory = saveBenchmarkRunToHistory(nextReport);
+        setBenchmarkHistory(updatedHistory);
+        setBenchmarkReport(nextReport);
+        setBenchmarkProgress(null);
+        setBenchmarkView('results');
+      },
+      onAborted: (reason) => {
+        setBenchmarkProgress(null);
+        setBenchmarkAbortReason(reason);
+        setBenchmarkView(reason === 'hidden' ? 'aborted' : 'closed');
+      },
+    });
+  }, [effectiveQuality]);
+
+  const handleStartIsolation = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    audioRef.current?.playUiClick('primary');
+    settingsAutoPausedRef.current = false;
+    setShowSettings(false);
+    setShowLore(false);
+    setShowTutorial(false);
+    lastBenchModeRef.current = 'isolation';
+    setBenchmarkProgress(null);
+    setBenchmarkReport(null);
+    setDiagnosticProgress(null);
+    setDiagnosticReport(null);
+
+    const chosen = benchmarkSelectionRef.current;
+    const targetQuality =
+      chosen === 'high' || chosen === 'medium' || chosen === 'low' ? chosen : effectiveQuality;
+
+    setIsolationProgress({
+      sceneIndex: 0,
+      sceneCount: 4,
+      scene: 'bg',
+      quality: targetQuality,
+      elapsedSec: 0,
+      totalSec: BENCHMARK_ISOLATION_SCENE_SEC,
+    });
+    setBenchmarkView('running');
+
+    engine.startIsolationBenchmark({
+      quality: targetQuality,
+      onProgress: (p) => {
+        setIsolationProgress(p);
+      },
+      onComplete: (nextReport) => {
+        saveIsolationRunToHistory(nextReport);
+        setIsolationReport(nextReport);
+        setIsolationProgress(null);
+        setBenchmarkView('results');
+      },
+      onAborted: (reason) => {
+        setIsolationProgress(null);
+        setBenchmarkAbortReason(reason);
+        setBenchmarkView(reason === 'hidden' ? 'aborted' : 'closed');
+      },
+    });
+  }, [effectiveQuality]);
+
+  const handleStartDiagnostic = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    audioRef.current?.playUiClick('primary');
+    settingsAutoPausedRef.current = false;
+    setShowSettings(false);
+    setShowLore(false);
+    setShowTutorial(false);
+    lastBenchModeRef.current = 'diagnostic';
+    setBenchmarkProgress(null);
+    setBenchmarkReport(null);
+    setIsolationProgress(null);
+    setIsolationReport(null);
+
+    const chosen = benchmarkSelectionRef.current;
+    const targetQuality =
+      chosen === 'high' || chosen === 'medium' || chosen === 'low' ? chosen : effectiveQuality;
+
+    setDiagnosticProgress({
+      sceneIndex: 0,
+      sceneCount: BENCHMARK_DIAGNOSTIC_SCENES.length,
+      scene: 'diag_empty_raf',
+      quality: targetQuality,
+      elapsedSec: 0,
+      totalSec: BENCHMARK_DIAGNOSTIC_SCENE_SEC,
+      hideHud: true,
+      disableDamageFx: false,
+    });
+    setBenchmarkView('running');
+
+    engine.startDiagnosticBenchmark({
+      quality: targetQuality,
+      onProgress: (p) => {
+        setDiagnosticProgress(p);
+      },
+      onComplete: (nextReport) => {
+        saveDiagnosticRunToHistory(nextReport);
+        setDiagnosticReport(nextReport);
+        setDiagnosticProgress(null);
+        setBenchmarkView('results');
+      },
+      onAborted: (reason) => {
+        setDiagnosticProgress(null);
+        setBenchmarkAbortReason(reason);
+        setBenchmarkView(reason === 'hidden' ? 'aborted' : 'closed');
+      },
+    });
+  }, [effectiveQuality]);
+
+  const handleRetryBenchmark = useCallback(() => {
+    if (lastBenchModeRef.current === 'diagnostic') {
+      handleStartDiagnostic();
+    } else if (lastBenchModeRef.current === 'isolation') {
+      handleStartIsolation();
+    } else {
+      handleStartBenchmark();
+    }
+  }, [handleStartBenchmark, handleStartDiagnostic, handleStartIsolation]);
+
+  const handleCancelRunningBenchmark = useCallback(() => {
+    audioRef.current?.playUiClick('secondary');
+    engineRef.current?.cancelBenchmark();
+  }, []);
+
   const handleDashPress = useCallback(() => {
     engineRef.current?.triggerDash();
   }, []);
@@ -708,8 +976,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setInputSuspended(showSettings);
-  }, [showSettings]);
+    const benchmarkDialogBlocking =
+      benchmarkView !== 'closed' && benchmarkView !== 'running';
+    engineRef.current?.setInputSuspended(showSettings || benchmarkDialogBlocking);
+  }, [showSettings, benchmarkView]);
 
   useEffect(() => {
     const muteSlot = gameplaySettings.keyboardControls.mute;
@@ -814,7 +1084,11 @@ export default function App() {
   const isPaused = hud.state === 'PAUSED';
   const isUpgrade = hud.state === 'UPGRADE';
   const isGameOver = hud.state === 'GAME_OVER';
-  const warningActive = isPlaying && hud.hp > 0 && hud.hp <= 2;
+  const diagHideHud = benchmarkView === 'running' && Boolean(diagnosticProgress?.hideHud);
+  const diagDisableDamageFx =
+    benchmarkView === 'running' && Boolean(diagnosticProgress?.disableDamageFx);
+  const warningActive =
+    isPlaying && !diagHideHud && !diagDisableDamageFx && hud.hp > 0 && hud.hp <= 2;
 
   // Astrolabic pause transition & subtle continuous pause hum (suppressed while tutorial overlay is open)
   const prevPausedRef = useRef(false);
@@ -1006,28 +1280,37 @@ export default function App() {
       )}
 
       {/* CRACKED COCKPIT GLASS, BLUISH PRESSURIZATION & PULSING RED WARNING LIGHT */}
-      {!isTitle && !isCutscene && gameplaySettings.cockpitDamageFx && (
-        <Profiler
-          id="CockpitDamageOverlay"
-          onRender={(_id, phase, actualDuration, baseDuration) => {
-            if (import.meta.env.DEV && isDebugMode) {
-              console.log(
-                `[Perf][React] CockpitDamageOverlay (${phase}): actual=${actualDuration.toFixed(3)}ms base=${baseDuration.toFixed(3)}ms`
-              );
-            }
-          }}
-        >
+      {!isTitle && !isCutscene && !diagHideHud && !diagDisableDamageFx && gameplaySettings.cockpitDamageFx && (
+        isDebugMode ? (
+          <Profiler
+            id="CockpitDamageOverlay"
+            onRender={(_id, phase, actualDuration, baseDuration) => {
+              if (import.meta.env.DEV) {
+                console.log(
+                  `[Perf][React] CockpitDamageOverlay (${phase}): actual=${actualDuration.toFixed(3)}ms base=${baseDuration.toFixed(3)}ms`
+                );
+              }
+            }}
+          >
+            <CockpitDamageOverlay
+              hp={hud.hp}
+              maxHp={hud.maxHp}
+              warningActive={warningActive}
+              repairPulseId={hud.repairPulseId}
+            />
+          </Profiler>
+        ) : (
           <CockpitDamageOverlay
             hp={hud.hp}
             maxHp={hud.maxHp}
             warningActive={warningActive}
             repairPulseId={hud.repairPulseId}
           />
-        </Profiler>
+        )
       )}
 
       {/* ACTIVE GAMEPLAY HUD (Low-occlusion, pointer-events-none, landscape safe-area insets) */}
-      {!isTitle && !isCutscene && (
+      {!isTitle && !isCutscene && !diagHideHud && (
         <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6">
           {/* Top Perimeter HUD (3-column grid keeps Wave & Overdrive mathematically centered, never remounted on damage) */}
           <div className="flex flex-col gap-1.5 sm:gap-2">
@@ -1070,33 +1353,36 @@ export default function App() {
                   hudScale={hudScale}
                 />
 
-                <HudActionButtons
-                  isTouch={isTouch}
-                  isPaused={isPaused}
-                  onOpenSettings={handleOpenSettings}
-                  onTogglePause={handleTogglePause}
-                  onHover={playHover}
-                />
+                {benchmarkView !== 'running' && (
+                  <HudActionButtons
+                    isTouch={isTouch}
+                    isPaused={isPaused}
+                    onOpenSettings={handleOpenSettings}
+                    onTogglePause={handleTogglePause}
+                    onHover={playHover}
+                  />
+                )}
               </div>
             </div>
 
-            {hud.isBoss && hud.bossKind !== null && (
-              <BossHealthBarHud
-                bossKind={hud.bossKind}
-                bossHpRatio={hud.bossHpRatio}
-                bossPhase={hud.bossPhase}
-                hudScale={hudScale}
-              />
-            )}
+            <BossHealthBarHud
+              visible={hud.isBoss && hud.bossKind !== null}
+              bossKind={hud.bossKind}
+              bossHpRatio={hud.bossHpRatio}
+              bossPhase={hud.bossPhase}
+              hudScale={hudScale}
+            />
           </div>
 
-          {/* Non-blocking Wave Transition Banner */}
-          {hud.waveBanner && isPlaying && (
-            <WaveBannerHud waveBanner={hud.waveBanner} hudScale={hudScale} />
-          )}
+          {/* Non-blocking Wave Transition Banner (pre-mounted cleanly) */}
+          <WaveBannerHud
+            visible={Boolean(hud.waveBanner && isPlaying)}
+            waveBanner={hud.waveBanner ?? ''}
+            hudScale={hudScale}
+          />
 
-          {/* Mobile Thumb-Zone Controls (Only shown on touch devices during active play) */}
-          {isTouch && isPlaying ? (
+          {/* Mobile Thumb-Zone Controls (Only shown on touch devices during active play, hidden in benchmark) */}
+          {isTouch && isPlaying && benchmarkView !== 'running' ? (
             <MobileControlsHud
               fixedSticks={mobileControls.fixedSticks}
               moveSideCap={moveSideCap}
@@ -1113,9 +1399,10 @@ export default function App() {
         </div>
       )}
 
-      {/* UPGRADE SELECTION MODAL (Between Boss Waves) */}
-      {isUpgrade && hud.upgradeTier !== null && hud.upgradeChoices.length > 0 && !showSettings && (
+      {/* UPGRADE SELECTION MODAL (Pre-mounted during active match for zero mount spike) */}
+      {!isTitle && !isCutscene && (
         <UpgradeModal
+          open={isUpgrade && hud.upgradeTier !== null && hud.upgradeChoices.length > 0 && !showSettings}
           tier={hud.upgradeTier}
           choices={hud.upgradeChoices}
           upgrades={hud.upgrades}
@@ -1336,53 +1623,92 @@ export default function App() {
         </div>
       )}
       {/* POST-CUTSCENE CONTROLS TUTORIAL MODAL */}
-      <TutorialModal
-        open={showTutorial}
-        isTouch={isTouch}
-        gameplaySettings={gameplaySettings}
-        disableFutureTutorial={disableFutureTutorial}
-        onToggleDisableFuture={handleToggleDisableFutureTutorial}
-        onConfirm={handleConfirmTutorial}
-        onHover={playHover}
-      />
+      {showTutorial && (
+        <Suspense fallback={null}>
+          <TutorialModal
+            open={showTutorial}
+            isTouch={isTouch}
+            gameplaySettings={gameplaySettings}
+            disableFutureTutorial={disableFutureTutorial}
+            onToggleDisableFuture={handleToggleDisableFutureTutorial}
+            onConfirm={handleConfirmTutorial}
+            onHover={playHover}
+          />
+        </Suspense>
+      )}
 
       {/* SETTINGS MODAL (only mounted while open) */}
       {showSettings && (
-        <SettingsModal
-          open={showSettings}
-          rotated90={false}
-          muted={muted}
-          audioSettings={audioSettings}
-          gameplaySettings={gameplaySettings}
-          effectiveQuality={effectiveQuality}
-          tutorialEnabled={tutorialEnabled}
-          onToggleMute={handleToggleMute}
-          onAudioChange={handleAudioSettingsChange}
-          onGameplayChange={handleGameplaySettingsChange}
-          onToggleTutorialEnabled={handleToggleTutorialEnabled}
-          onTestSfx={handleTestSfx}
-          onTestVoice={handleTestVoice}
-          onResetDefaults={handleResetSettings}
-          onClose={handleCloseSettings}
-          onHover={playHover}
-          onPlayTabSound={handlePlayTabSound}
-          onCaptureKeyChange={handleCaptureKeyChange}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={showSettings}
+            rotated90={false}
+            muted={muted}
+            audioSettings={audioSettings}
+            gameplaySettings={gameplaySettings}
+            effectiveQuality={effectiveQuality}
+            tutorialEnabled={tutorialEnabled}
+            onToggleMute={handleToggleMute}
+            onAudioChange={handleAudioSettingsChange}
+            onGameplayChange={handleGameplaySettingsChange}
+            onToggleTutorialEnabled={handleToggleTutorialEnabled}
+            onTestSfx={handleTestSfx}
+            onTestVoice={handleTestVoice}
+            onResetDefaults={handleResetSettings}
+            onClose={handleCloseSettings}
+            onHover={playHover}
+            onPlayTabSound={handlePlayTabSound}
+            onCaptureKeyChange={handleCaptureKeyChange}
+            onOpenBenchmark={handleOpenBenchmark}
+          />
+        </Suspense>
+      )}
+
+      {/* BENCHMARK MODE (Setup, Lightweight Running Bar, Results & Visibility Abort) */}
+      {benchmarkView !== 'closed' && (
+        <Suspense fallback={null}>
+          <BenchmarkModal
+            view={benchmarkView}
+            selection={benchmarkSelection}
+            effectiveQuality={effectiveQuality}
+            fpsLimit={gameplaySettings.graphics.fpsLimit}
+            hudScale={hudScale}
+            progress={benchmarkProgress}
+            report={benchmarkReport}
+            history={benchmarkHistory}
+            isolationProgress={isolationProgress}
+            isolationReport={isolationReport}
+            diagnosticProgress={diagnosticProgress}
+            diagnosticReport={diagnosticReport}
+            abortReason={benchmarkAbortReason}
+            onSelectQuality={(choice) => {
+              audioRef.current?.playUiClick('tab');
+              setBenchmarkSelection(choice);
+            }}
+            onStart={handleStartBenchmark}
+            onStartIsolation={handleStartIsolation}
+            onStartDiagnostic={handleStartDiagnostic}
+            onCancelRunning={handleCancelRunningBenchmark}
+            onRetry={handleRetryBenchmark}
+            onClose={handleCloseBenchmark}
+            onHover={playHover}
+          />
+        </Suspense>
       )}
 
       {/* SUBTLE AUTO-QUALITY DOWNGRADE TOAST (3s) */}
-      {showAutoQualityToast && (
+      {!diagHideHud && showAutoQualityToast && (
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none absolute bottom-[max(2.35rem,calc(env(safe-area-inset-bottom)+1.95rem))] left-1/2 z-30 -translate-x-1/2 rounded-md border border-[#E8B84B]/35 bg-[#0B1320]/85 px-3 py-1 text-[11px] font-medium tracking-wide text-[#E8B84B] backdrop-blur-sm shadow-lg whitespace-nowrap"
+          className="pointer-events-none absolute bottom-[max(2.35rem,calc(env(safe-area-inset-bottom)+1.95rem))] left-1/2 z-30 -translate-x-1/2 rounded-md border border-[#E8B84B]/35 bg-[#0B1320]/94 px-3 py-1 text-[11px] font-medium tracking-wide text-[#E8B84B] shadow-lg whitespace-nowrap"
         >
           {t('graphics.autoReducedToast')}
         </div>
       )}
 
       {/* DEBUG PROFILING PANEL (Only active with ?debug=1 in URL) */}
-      {isDebugMode && fpsSample && (
+      {!diagHideHud && isDebugMode && fpsSample && (
         <div
           aria-hidden="true"
           className={`pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 rounded-sm border border-[#3EC1B0]/35 bg-[#0B1320]/90 px-2.5 py-0.5 font-mono text-[11px] leading-tight text-[#3EC1B0] whitespace-nowrap tabular-nums ${
@@ -1393,12 +1719,15 @@ export default function App() {
         >
           upd {fpsSample.updateMs.toFixed(1)} ms · ren {fpsSample.renderMs.toFixed(1)} ms · {t('fps.peak')}:{' '}
           {fpsSample.peakFrameMs.toFixed(1)} ms
-          {fpsSample.peakCause ? ` · ${t('fps.cause')}: ${fpsSample.peakCause}` : ''} · FPS {fpsSample.fps}
+          {fpsSample.peakCause
+            ? ` · ${t('fps.cause')}: ${formatBenchmarkCause(fpsSample.peakCause, lang)}`
+            : ''}{' '}
+          · FPS {fpsSample.fps}
         </div>
       )}
 
       {/* FPS COUNTER OVERLAY (Bottom-center, non-interactive, updated every 500ms) */}
-      {gameplaySettings.graphics.showFps && fpsSample && (
+      {!diagHideHud && gameplaySettings.graphics.showFps && fpsSample && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-1/2 z-30 -translate-x-1/2 rounded-sm border border-[#E8B84B]/20 bg-[#0B1320]/85 px-2.5 py-0.5 font-mono text-[11px] leading-tight text-[#F4EFE6]/80 whitespace-nowrap tabular-nums"
@@ -1419,7 +1748,9 @@ export default function App() {
           <span className="text-[#F4EFE6]/50"> · </span>
           <span>
             {t('fps.peak')}: {fpsSample.peakFrameMs.toFixed(1)} ms
-            {fpsSample.peakCause ? ` · ${t('fps.cause')}: ${fpsSample.peakCause}` : ''}
+            {fpsSample.peakCause
+              ? ` · ${t('fps.cause')}: ${formatBenchmarkCause(fpsSample.peakCause, lang)}`
+              : ''}
           </span>
           <span className="text-[#F4EFE6]/50"> · </span>
           <span>
@@ -1434,7 +1765,7 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="rotate-landscape-title"
-          className="animate-modal-backdrop absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#0B1320]/96 px-6 text-center backdrop-blur-sm"
+          className="animate-modal-backdrop absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#0B1320]/98 px-6 text-center"
         >
           <div className="relative flex h-24 w-24 items-center justify-center">
             <div
@@ -1483,7 +1814,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="animate-modal-panel fixed top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-[60] flex max-w-[min(92vw,30rem)] -translate-x-1/2 items-center gap-2.5 rounded-md border border-[#E8B84B]/45 bg-[#101B2D]/95 px-3.5 py-2.5 text-xs text-[#F4EFE6] shadow-2xl backdrop-blur-sm"
+          className="animate-modal-panel fixed top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-[60] flex max-w-[min(92vw,30rem)] -translate-x-1/2 items-center gap-2.5 rounded-md border border-[#E8B84B]/45 bg-[#101B2D]/97 px-3.5 py-2.5 text-xs text-[#F4EFE6] shadow-2xl"
         >
           <span className="leading-snug">
             {fullscreenNotice === 'preview'
