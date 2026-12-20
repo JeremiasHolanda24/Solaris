@@ -6,10 +6,13 @@ import {
   GitFork,
   HeartPulse,
   Magnet,
+  Orbit,
+  Radio,
   Shield,
   ShieldPlus,
   Sparkles,
   Sun,
+  Swords,
   Wind,
   Zap,
 } from 'lucide-react';
@@ -53,6 +56,21 @@ export const UPGRADE_VISUALS: Record<UpgradeId, UpgradeVisualMeta> = {
     nameKey: 'upgrade.overdriveCharge.name',
     descKey: 'upgrade.overdriveCharge.desc',
   },
+  sentinelBastion: {
+    icon: ShieldPlus,
+    nameKey: 'upgrade.sentinelBastion.name',
+    descKey: 'upgrade.sentinelBastion.desc',
+  },
+  reaperCore: {
+    icon: Swords,
+    nameKey: 'upgrade.reaperCore.name',
+    descKey: 'upgrade.reaperCore.desc',
+  },
+  prismLens: {
+    icon: Radio,
+    nameKey: 'upgrade.prismLens.name',
+    descKey: 'upgrade.prismLens.desc',
+  },
   multiShot: {
     icon: GitFork,
     nameKey: 'upgrade.multiShot.name',
@@ -87,5 +105,20 @@ export const UPGRADE_VISUALS: Record<UpgradeId, UpgradeVisualMeta> = {
     icon: Magnet,
     nameKey: 'upgrade.sparkMagnet.name',
     descKey: 'upgrade.sparkMagnet.desc',
+  },
+  dreadnoughtSalvo: {
+    icon: Flame,
+    nameKey: 'upgrade.dreadnoughtSalvo.name',
+    descKey: 'upgrade.dreadnoughtSalvo.desc',
+  },
+  hydraFangs: {
+    icon: GitFork,
+    nameKey: 'upgrade.hydraFangs.name',
+    descKey: 'upgrade.hydraFangs.desc',
+  },
+  eclipseSingularity: {
+    icon: Orbit,
+    nameKey: 'upgrade.eclipseSingularity.name',
+    descKey: 'upgrade.eclipseSingularity.desc',
   },
 };

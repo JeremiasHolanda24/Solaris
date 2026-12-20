@@ -1,18 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Award,
+  BarChart3,
+  Check,
   Gamepad2,
   Gauge,
   Keyboard,
   Move,
+  Rocket,
   RotateCcw,
   Settings,
   Smartphone,
+  Trash2,
   Volume2,
   VolumeX,
   X,
   Zap,
 } from 'lucide-react';
 import { AudioSettings } from '../game/audio';
+import { HangarData, SHIP_IDS, loadHangarData } from '../game/hangar';
+import {
+  ACHIEVEMENT_IDS,
+  StoredStats,
+  clearStats,
+  formatDurationCompact,
+  loadStats,
+} from '../game/stats';
 import {
   DEFAULT_KEYBOARD_CONTROL_SETTINGS,
   DEFAULT_MOBILE_CONTROL_SETTINGS,
@@ -30,7 +43,7 @@ import {
 } from '../game/types';
 import { TranslationKey, useI18n } from '../i18n';
 
-type SettingsTab = 'general' | 'mobile' | 'keyboard';
+type SettingsTab = 'general' | 'mobile' | 'keyboard' | 'stats';
 type DraggableControlKey = 'movePos' | 'aimPos' | 'dashPos';
 type BindingSlotKey = keyof KeyBindingSlot;
 
@@ -62,6 +75,7 @@ interface SettingsModalProps {
   onPlayTabSound?: () => void;
   onCaptureKeyChange?: (capturing: boolean) => void;
   onOpenBenchmark: () => void;
+  onOpenHangar?: () => void;
 }
 
 interface SmoothSliderRowProps {
@@ -351,16 +365,28 @@ export function SettingsModal({
   onPlayTabSound,
   onCaptureKeyChange,
   onOpenBenchmark,
+  onOpenHangar,
 }: SettingsModalProps) {
-  const { lang, setLang, t } = useI18n();
+  const { lang, setLang, numberLocale, t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [draggingMarker, setDraggingMarker] = useState<DraggableControlKey | null>(null);
+  const [statsData, setStatsData] = useState<StoredStats>(() => loadStats());
+  const [hangarStats, setHangarStats] = useState<HangarData>(() => loadHangarData());
+  const [confirmClearStats, setConfirmClearStats] = useState(false);
   const [listening, setListening] = useState<{
     action: KeyboardAction;
     slot: BindingSlotKey;
   } | null>(null);
   const previewAreaRef = useRef<HTMLDivElement | null>(null);
   const suppressNextClickUntilRef = useRef(0);
+
+  useEffect(() => {
+    if (open) {
+      setStatsData(loadStats());
+      setHangarStats(loadHangarData());
+      setConfirmClearStats(false);
+    }
+  }, [open, activeTab]);
 
   // Sync key-capture state to parent so global Escape/mute hotkeys stand down while listening
   useEffect(() => {
@@ -581,11 +607,11 @@ export function SettingsModal({
           </button>
         </div>
 
-        {/* Navigation Tabs: Geral | Celular | Teclado PC */}
+        {/* Navigation Tabs: Geral | Celular | Teclado PC | Estatísticas */}
         <div
           role="tablist"
           aria-label={t('settings.tabsAria')}
-          className="grid shrink-0 grid-cols-3 gap-1 border-b border-[#E8B84B]/18 bg-[#0B1320]/45 px-4 py-2"
+          className="grid shrink-0 grid-cols-4 gap-1 border-b border-[#E8B84B]/18 bg-[#0B1320]/45 px-3 sm:px-4 py-2"
         >
           <button
             type="button"
@@ -593,14 +619,14 @@ export function SettingsModal({
             aria-selected={activeTab === 'general'}
             onClick={() => handleSelectTab('general')}
             onMouseEnter={onHover}
-            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-sm text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
+            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
               activeTab === 'general'
                 ? 'bg-[#E8B84B] text-[#0B1320]'
                 : 'text-[#F4EFE6]/70 hover:bg-[#132035] hover:text-[#F4EFE6]'
             }`}
           >
-            <Gamepad2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t('settings.tabGeneral')}</span>
+            <Gamepad2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('settings.tabGeneral')}</span>
           </button>
           <button
             type="button"
@@ -608,14 +634,14 @@ export function SettingsModal({
             aria-selected={activeTab === 'mobile'}
             onClick={() => handleSelectTab('mobile')}
             onMouseEnter={onHover}
-            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-sm text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
+            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
               activeTab === 'mobile'
                 ? 'bg-[#E8B84B] text-[#0B1320]'
                 : 'text-[#F4EFE6]/70 hover:bg-[#132035] hover:text-[#F4EFE6]'
             }`}
           >
-            <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t('settings.tabMobile')}</span>
+            <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('settings.tabMobile')}</span>
           </button>
           <button
             type="button"
@@ -623,14 +649,29 @@ export function SettingsModal({
             aria-selected={activeTab === 'keyboard'}
             onClick={() => handleSelectTab('keyboard')}
             onMouseEnter={onHover}
-            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-sm text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
+            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
               activeTab === 'keyboard'
                 ? 'bg-[#E8B84B] text-[#0B1320]'
                 : 'text-[#F4EFE6]/70 hover:bg-[#132035] hover:text-[#F4EFE6]'
             }`}
           >
-            <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t('settings.tabKeyboard')}</span>
+            <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('settings.tabKeyboard')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'stats'}
+            onClick={() => handleSelectTab('stats')}
+            onMouseEnter={onHover}
+            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
+              activeTab === 'stats'
+                ? 'bg-[#E8B84B] text-[#0B1320]'
+                : 'text-[#F4EFE6]/70 hover:bg-[#132035] hover:text-[#F4EFE6]'
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('settings.tabStats')}</span>
           </button>
         </div>
 
@@ -959,7 +1000,30 @@ export function SettingsModal({
                 />
               </div>
 
-              <div className="pt-1">
+              <div className="space-y-2 pt-1">
+                {onOpenHangar && (
+                  <button
+                    type="button"
+                    onClick={onOpenHangar}
+                    onMouseEnter={onHover}
+                    className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-md border border-[#7AE4FF]/35 bg-[#132035] px-3.5 py-2.5 text-left transition-colors hover:border-[#7AE4FF] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7AE4FF] cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Rocket className="h-4 w-4 shrink-0 text-[#7AE4FF]" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#F4EFE6] truncate">
+                          {t('title.hangar')}
+                        </div>
+                        <div className="text-[10px] text-[#F4EFE6]/60 truncate">
+                          {t('hangar.subtitle')}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-xs font-semibold text-[#7AE4FF] whitespace-nowrap">
+                      {t('title.hangar')} ›
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onOpenBenchmark}
@@ -1263,6 +1327,192 @@ export function SettingsModal({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'stats' && (
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto touch-pan-y px-4 py-3 sm:px-5 sm:py-4">
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between border-b border-[#E8B84B]/15 pb-1.5">
+                <h3 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#E8B84B]">
+                  {t('stats.title')}
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {[
+                  { label: t('stats.gamesPlayed'), value: statsData.gamesPlayed.toLocaleString(numberLocale) },
+                  { label: t('stats.totalTime'), value: formatDurationCompact(statsData.totalTimeSec) },
+                  { label: t('stats.bestWave'), value: statsData.bestWave > 0 ? String(statsData.bestWave) : '—' },
+                  { label: t('stats.bestScore'), value: statsData.bestScore.toLocaleString(numberLocale) },
+                  { label: t('stats.totalKills'), value: statsData.totalKills.toLocaleString(numberLocale) },
+                  { label: t('stats.bossesDefeated'), value: statsData.totalBossesDefeated.toLocaleString(numberLocale) },
+                  { label: t('stats.bestCombo'), value: statsData.bestCombo > 0 ? `x${statsData.bestCombo}` : '—' },
+                  { label: t('stats.bestAccuracy'), value: statsData.bestAccuracyPct > 0 ? `${statsData.bestAccuracyPct}%` : '—' },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    className="rounded-md border border-[#E8B84B]/18 bg-[#0B1320]/70 px-2.5 py-2"
+                  >
+                    <div className="text-[10px] text-[#F4EFE6]/55 truncate">{item.label}</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-[#F4EFE6] tabular-nums">
+                      {item.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E8B84B]/18 bg-[#0B1320]/60 px-3 py-2 text-[11px] font-mono tabular-nums">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-[#F4EFE6]/55 font-sans">{t('stats.cardsByRarity')}:</span>
+                  <span className="text-[#E6D4A6]">
+                    ● {statsData.upgradesByRarity.common}
+                  </span>
+                  <span className="text-[#7AE4FF]">
+                    ◆ {statsData.upgradesByRarity.rare}
+                  </span>
+                  <span className="text-[#FFC978]">
+                    ★ {statsData.upgradesByRarity.legendary}
+                  </span>
+                </div>
+                <span className="text-[#F4EFE6]/70">
+                  {t('stats.rerollsUsed')}:{' '}
+                  <strong className="text-[#7AE4FF]">{statsData.totalRerollsUsed}</strong>
+                </span>
+              </div>
+
+              <div className="rounded-md border border-[#E8B84B]/18 bg-[#0B1320]/60 px-3 py-2 text-xs">
+                <span className="text-[#F4EFE6]/55">{t('stats.lastRun')}: </span>
+                {statsData.lastRun ? (
+                  <span className="font-mono font-medium text-[#7AE4FF] tabular-nums">
+                    {t('stats.lastRunValue', {
+                      wave: statsData.lastRun.wave,
+                      score: statsData.lastRun.score.toLocaleString(numberLocale),
+                      kills: statsData.lastRun.kills.toLocaleString(numberLocale),
+                      time: formatDurationCompact(statsData.lastRun.timeSec),
+                    })}
+                  </span>
+                ) : (
+                  <span className="text-[#F4EFE6]/50">{t('stats.empty')}</span>
+                )}
+              </div>
+
+              <div className="rounded-md border border-[#E8B84B]/18 bg-[#0B1320]/60 px-3 py-2">
+                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#E8B84B]/80">
+                  {t('stats.bestWaveByShip')}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {SHIP_IDS.map((shipId) => {
+                    const best = hangarStats.bestWaveByShip[shipId];
+                    return (
+                      <div
+                        key={shipId}
+                        className="rounded border border-[#F4EFE6]/10 bg-[#101B2D]/70 px-2 py-1.5"
+                      >
+                        <div className="text-[10px] font-medium text-[#F4EFE6]/70 truncate">
+                          {t(`ship.${shipId}.name` as TranslationKey)}
+                        </div>
+                        <div className="font-mono text-xs font-semibold text-[#7AE4FF] tabular-nums">
+                          {best && best > 0 ? t('hud.wave', { wave: best }) : '—'}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between border-b border-[#E8B84B]/15 pb-1.5">
+                <div className="flex items-center gap-1.5">
+                  <Award className="h-3.5 w-3.5 text-[#E8B84B]" aria-hidden="true" />
+                  <h3 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#E8B84B]">
+                    {t('ach.sectionTitle')}
+                  </h3>
+                </div>
+                <span className="font-mono text-[11px] font-semibold text-[#7AE4FF] tabular-nums">
+                  {t('ach.progress', {
+                    unlocked: ACHIEVEMENT_IDS.filter((id) => statsData.achievements[id] !== null).length,
+                    total: ACHIEVEMENT_IDS.length,
+                  })}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {ACHIEVEMENT_IDS.map((id) => {
+                  const unlocked = statsData.achievements[id] !== null;
+                  const nameKey = `ach.${id}.name` as TranslationKey;
+                  const descKey = `ach.${id}.desc` as TranslationKey;
+                  return (
+                    <div
+                      key={id}
+                      className={`flex items-start gap-2.5 rounded-md border px-2.5 py-2 ${
+                        unlocked
+                          ? 'border-[#E8B84B]/45 bg-[#E8B84B]/10'
+                          : 'border-[#F4EFE6]/12 bg-[#0B1320]/50 opacity-60'
+                      }`}
+                    >
+                      <div
+                        className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border ${
+                          unlocked
+                            ? 'border-[#E8B84B] bg-[#E8B84B] text-[#0B1320]'
+                            : 'border-[#F4EFE6]/25 bg-transparent text-transparent'
+                        }`}
+                      >
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#F4EFE6] truncate">
+                          {t(nameKey)}
+                        </div>
+                        <div className="text-[10px] leading-tight text-[#F4EFE6]/60">
+                          {t(descKey)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Clear stats action with inline confirmation */}
+            <div className="border-t border-[#E8B84B]/15 pt-3">
+              {!confirmClearStats ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearStats(true)}
+                  onMouseEnter={onHover}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-[#E85D4A]/40 bg-[#0B1320]/70 px-4 text-xs font-medium text-[#FF9B8A] transition-colors hover:border-[#E85D4A] hover:bg-[#E85D4A]/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E85D4A] cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('stats.clearBtn')}</span>
+                </button>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-[#E85D4A]/55 bg-[#E85D4A]/12 px-3 py-2.5">
+                  <span className="text-xs text-[#F4EFE6]">{t('stats.confirmClearTitle')}</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearStats(false)}
+                      className="inline-flex min-h-[44px] items-center rounded-md border border-[#E8B84B]/25 bg-[#0B1320] px-3 text-xs font-medium text-[#F4EFE6] hover:border-[#E8B84B] cursor-pointer"
+                    >
+                      {t('common.cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearStats();
+                        setStatsData(loadStats());
+                        setConfirmClearStats(false);
+                      }}
+                      className="inline-flex min-h-[44px] items-center rounded-md bg-[#E85D4A] px-3.5 text-xs font-semibold text-[#0B1320] hover:bg-[#FF7B66] cursor-pointer"
+                    >
+                      {t('stats.confirmClearYes')}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

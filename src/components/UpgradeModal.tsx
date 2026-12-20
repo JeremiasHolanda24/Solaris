@@ -1,5 +1,18 @@
 import { memo } from 'react';
-import { UPGRADE_DEFS_BY_ID, UpgradeId, UpgradeTier } from '../game/types';
+import { RefreshCw } from 'lucide-react';
+import {
+  UPGRADE_DEFS_BY_ID,
+  UpgradeChoice,
+  UpgradeId,
+  UpgradeRarity,
+  UpgradeTier,
+} from '../game/types';
+import {
+  computeEmergencyRepairHeal,
+  computeHullMaxHpDelta,
+  computeLevelGainForChoice,
+  computeSentinelRepairHeal,
+} from '../game/upgradeRarity';
 import { useI18n } from '../i18n';
 import { UPGRADE_VISUALS } from './upgradeVisuals';
 
@@ -8,14 +21,16 @@ export { UPGRADE_VISUALS } from './upgradeVisuals';
 interface UpgradeModalProps {
   open: boolean;
   tier: UpgradeTier | null;
-  choices: readonly UpgradeId[];
+  choices: readonly UpgradeChoice[];
+  rerolls: number;
+  rerollSeq: number;
   upgrades: Readonly<Record<string, number>>;
   onSelect: (id: UpgradeId) => void;
+  onReroll: () => void;
   onHover: () => void;
 }
 
-interface CardPalette {
-  accentHex: string;
+interface RarityPalette {
   surfaceClass: string;
   textAccentClass: string;
   titleHoverClass: string;
@@ -24,63 +39,173 @@ interface CardPalette {
   pipFilledClass: string;
   pipNextClass: string;
   focusClass: string;
+  badgeClass: string;
+  labelKey: 'upgrade.rarity.common' | 'upgrade.rarity.rare' | 'upgrade.rarity.legendary';
 }
 
-const PALETTE_COMMON: CardPalette = {
-  accentHex: '#E8B84B',
-  surfaceClass:
-    'border-[#E8B84B]/32 bg-gradient-to-b from-[#172338] via-[#10192A] to-[#0B1220] hover:border-[#E8B84B]/90 hover:from-[#1D2C45] hover:via-[#142036]',
-  textAccentClass: 'text-[#E8B84B]',
-  titleHoverClass: 'group-hover:text-[#F6D37A]',
-  ringStrokeClass: 'text-[#E8B84B]',
-  auraBg: 'radial-gradient(circle, rgba(232, 184, 75, 0.28) 0%, rgba(232, 184, 75, 0) 70%)',
-  pipFilledClass: 'bg-[#E8B84B] border-[#E8B84B]',
-  pipNextClass: 'border-[#E8B84B] bg-[#E8B84B]/30',
-  focusClass: 'focus-visible:outline-[#E8B84B]',
+const RARITY_PALETTES: Record<UpgradeRarity, RarityPalette> = {
+  common: {
+    surfaceClass:
+      'border-[#C4BA9A]/36 bg-gradient-to-b from-[#172338] via-[#10192A] to-[#0B1220] hover:border-[#D8B96E]/90 hover:from-[#1D2C45] hover:via-[#142036]',
+    textAccentClass: 'text-[#D8B96E]',
+    titleHoverClass: 'group-hover:text-[#F4DC9A]',
+    ringStrokeClass: 'text-[#C4BA9A]',
+    auraBg: 'radial-gradient(circle, rgba(216, 185, 110, 0.22) 0%, rgba(216, 185, 110, 0) 70%)',
+    pipFilledClass: 'bg-[#D8B96E] border-[#D8B96E]',
+    pipNextClass: 'border-[#D8B96E] bg-[#D8B96E]/32',
+    focusClass: 'focus-visible:outline-[#D8B96E]',
+    badgeClass: 'border-[#C4BA9A]/45 bg-[#1C283C] text-[#E6D4A6]',
+    labelKey: 'upgrade.rarity.common',
+  },
+  rare: {
+    surfaceClass:
+      'border-[#5CE1FF]/52 bg-gradient-to-b from-[#10283E] via-[#0C1D30] to-[#081322] hover:border-[#7AE4FF] hover:from-[#153552] hover:via-[#10263D]',
+    textAccentClass: 'text-[#7AE4FF]',
+    titleHoverClass: 'group-hover:text-[#B5F2FF]',
+    ringStrokeClass: 'text-[#7AE4FF]',
+    auraBg: 'radial-gradient(circle, rgba(122, 228, 255, 0.30) 0%, rgba(122, 228, 255, 0) 70%)',
+    pipFilledClass: 'bg-[#7AE4FF] border-[#7AE4FF]',
+    pipNextClass: 'border-[#7AE4FF] bg-[#7AE4FF]/34',
+    focusClass: 'focus-visible:outline-[#7AE4FF]',
+    badgeClass: 'border-[#5CE1FF]/60 bg-[#0D2B42] text-[#9EEBFF]',
+    labelKey: 'upgrade.rarity.rare',
+  },
+  legendary: {
+    surfaceClass:
+      'border-[#FFB86B]/72 bg-gradient-to-b from-[#2E1E28] via-[#1B1424] to-[#0F0C18] hover:border-[#FFD48A] hover:from-[#3A2431] hover:via-[#23192D]',
+    textAccentClass: 'text-[#FFC978]',
+    titleHoverClass: 'group-hover:text-[#FFE3AE]',
+    ringStrokeClass: 'text-[#FF9D6E]',
+    auraBg: 'radial-gradient(circle, rgba(255, 184, 107, 0.36) 0%, rgba(255, 123, 102, 0) 70%)',
+    pipFilledClass: 'bg-[#FFC978] border-[#FFC978]',
+    pipNextClass: 'border-[#FF9D6E] bg-[#FFB86B]/38',
+    focusClass: 'focus-visible:outline-[#FFC978]',
+    badgeClass: 'border-[#FFB86B]/75 bg-[#331E26] text-[#FFD996]',
+    labelKey: 'upgrade.rarity.legendary',
+  },
 };
 
-const PALETTE_SUPERIOR: CardPalette = {
-  accentHex: '#FF7B66',
-  surfaceClass:
-    'border-[#FF7B66]/36 bg-gradient-to-b from-[#211B2D] via-[#141625] to-[#0C101C] hover:border-[#FF7B66] hover:from-[#2B2038] hover:via-[#1A1B2E]',
-  textAccentClass: 'text-[#FF7B66]',
-  titleHoverClass: 'group-hover:text-[#FFA696]',
-  ringStrokeClass: 'text-[#FF7B66]',
-  auraBg: 'radial-gradient(circle, rgba(255, 123, 102, 0.30) 0%, rgba(255, 123, 102, 0) 70%)',
-  pipFilledClass: 'bg-[#FF7B66] border-[#FF7B66]',
-  pipNextClass: 'border-[#FF7B66] bg-[#FF7B66]/30',
-  focusClass: 'focus-visible:outline-[#FF7B66]',
-};
+// Distinct shape per rarity for colorblind accessibility (circle / diamond / star)
+function RarityShapeIcon({ rarity, className }: { rarity: UpgradeRarity; className?: string }) {
+  if (rarity === 'common') {
+    return (
+      <svg viewBox="0 0 12 12" className={className} aria-hidden="true">
+        <circle cx="6" cy="6" r="4" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (rarity === 'rare') {
+    return (
+      <svg viewBox="0 0 12 12" className={className} aria-hidden="true">
+        <polygon points="6,1 11,6 6,11 1,6" fill="currentColor" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 12 12" className={className} aria-hidden="true">
+      <polygon
+        points="6,0.6 7.6,4.2 11.4,4.5 8.5,7.0 9.4,10.8 6,8.8 2.6,10.8 3.5,7.0 0.6,4.5 4.4,4.2"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
 
-const PALETTE_REPAIR: CardPalette = {
-  accentHex: '#7AE4FF',
-  surfaceClass:
-    'border-[#3EC1B0]/38 bg-gradient-to-b from-[#10263A] via-[#0B1C2C] to-[#081320] hover:border-[#7AE4FF] hover:from-[#14314A] hover:via-[#0F2438]',
-  textAccentClass: 'text-[#7AE4FF]',
-  titleHoverClass: 'group-hover:text-[#A8EEFF]',
-  ringStrokeClass: 'text-[#7AE4FF]',
-  auraBg: 'radial-gradient(circle, rgba(122, 228, 255, 0.28) 0%, rgba(122, 228, 255, 0) 70%)',
-  pipFilledClass: 'bg-[#7AE4FF] border-[#7AE4FF]',
-  pipNextClass: 'border-[#7AE4FF] bg-[#7AE4FF]/30',
-  focusClass: 'focus-visible:outline-[#7AE4FF]',
-};
+function formatConcreteEffect(
+  id: UpgradeId,
+  rarity: UpgradeRarity,
+  currentLvl: number,
+  nextLvl: number,
+  levelGain: number,
+  t: ReturnType<typeof useI18n>['t']
+): string {
+  switch (id) {
+    case 'fireRate': {
+      const from = `+${Math.round((1 - Math.pow(0.88, currentLvl)) * 100)}%`;
+      const to = `+${Math.round((1 - Math.pow(0.88, nextLvl)) * 100)}%`;
+      return t('upgrade.effect.fireRate', { from, to });
+    }
+    case 'damage':
+      return t('upgrade.effect.damage', {
+        from: `+${currentLvl * 25}%`,
+        to: `+${nextLvl * 25}%`,
+      });
+    case 'hull1':
+      return t('upgrade.effect.hull1', {
+        delta: computeHullMaxHpDelta('hull1', rarity, levelGain),
+      });
+    case 'hull2':
+      return t('upgrade.effect.hull2', {
+        delta: computeHullMaxHpDelta('hull2', rarity, levelGain),
+      });
+    case 'dashCooldown': {
+      const from = `-${Math.round((1 - Math.pow(0.85, currentLvl)) * 100)}%`;
+      const to = `-${Math.round((1 - Math.pow(0.85, nextLvl)) * 100)}%`;
+      return t('upgrade.effect.dashCooldown', { from, to });
+    }
+    case 'moveSpeed':
+      return t('upgrade.effect.moveSpeed', {
+        from: `+${currentLvl * 6}%`,
+        to: `+${nextLvl * 6}%`,
+      });
+    case 'overdriveCharge':
+      return t('upgrade.effect.overdriveCharge', {
+        from: `+${currentLvl * 20}%`,
+        to: `+${nextLvl * 20}%`,
+      });
+    case 'multiShot':
+      return t('upgrade.effect.multiShot', { from: currentLvl, to: nextLvl });
+    case 'piercing':
+      return t('upgrade.effect.piercing', { from: currentLvl, to: nextLvl });
+    case 'overdrivePlus':
+      return t('upgrade.effect.overdrivePlus', {
+        from: `+${currentLvl * 50}%`,
+        to: `+${nextLvl * 50}%`,
+      });
+    case 'dashTrail':
+      return t('upgrade.effect.dashTrail', {
+        from: `${Math.round(currentLvl * 0.9 * 10) / 10}`,
+        to: `${Math.round(nextLvl * 0.9 * 10) / 10}`,
+      });
+    case 'emergencyRepair':
+      return t('upgrade.effect.emergencyRepair', {
+        heal: computeEmergencyRepairHeal(rarity),
+      });
+    case 'sparkMagnet':
+      return t('upgrade.effect.sparkMagnet', {
+        from: `+${currentLvl * 60}%`,
+        to: `+${nextLvl * 60}%`,
+      });
+    case 'sentinelBastion':
+      return t('upgrade.effect.sentinelBastion', {
+        maxDelta: computeHullMaxHpDelta('sentinelBastion', rarity, levelGain),
+        heal: computeSentinelRepairHeal(rarity),
+      });
+    default:
+      return t('upgrade.levelDelta', { from: currentLvl, to: nextLvl });
+  }
+}
 
-export const UpgradeModal = memo(function UpgradeModal({
+function UpgradeModalInner({
   open,
   tier,
   choices,
+  rerolls,
+  rerollSeq,
   upgrades,
   onSelect,
+  onReroll,
   onHover,
 }: UpgradeModalProps) {
   const { t } = useI18n();
   const isOpen = open && tier !== null && choices.length > 0;
   const isSuperior = tier === 'superior';
 
-  const headerAccentText = isSuperior ? 'text-[#FF7B66]' : 'text-[#E8B84B]';
-  const headerBorderColor = isSuperior ? 'border-[#FF7B66]/45' : 'border-[#E8B84B]/38';
-  const headerCornerColor = isSuperior ? 'border-[#FF7B66]/75' : 'border-[#E8B84B]/70';
-  const headerRuleColor = isSuperior ? 'via-[#FF7B66]/55' : 'via-[#E8B84B]/50';
+  const headerAccentText = isSuperior ? 'text-[#FF9D6E]' : 'text-[#E8B84B]';
+  const headerBorderColor = isSuperior ? 'border-[#FF9D6E]/45' : 'border-[#E8B84B]/38';
+  const headerCornerColor = isSuperior ? 'border-[#FF9D6E]/75' : 'border-[#E8B84B]/70';
+  const headerRuleColor = isSuperior ? 'via-[#FF9D6E]/55' : 'via-[#E8B84B]/50';
+  const canReroll = rerolls > 0;
 
   return (
     <div
@@ -95,9 +220,9 @@ export const UpgradeModal = memo(function UpgradeModal({
       }
     >
       <div
-        className={`animate-modal-panel relative max-h-[94dvh] w-full max-w-[54rem] overflow-y-auto touch-pan-y rounded-sm border bg-[#0B1422] p-4 sm:p-6 shadow-[0_24px_70px_rgba(0,0,0,0.78)] ${headerBorderColor}`}
+        className={`animate-modal-panel relative max-h-[94dvh] w-full max-w-[54rem] overflow-y-auto touch-pan-y rounded-sm border bg-[#0B1422] p-4 sm:p-6 ${headerBorderColor}`}
       >
-        {/* Celestial Observatory Corner Brackets */}
+        {/* Corner Brackets */}
         <span
           aria-hidden="true"
           className={`pointer-events-none absolute top-1.5 left-1.5 h-3 w-3 border-t-2 border-l-2 ${headerCornerColor}`}
@@ -160,39 +285,49 @@ export const UpgradeModal = memo(function UpgradeModal({
 
         {/* 3 Schematic Cards */}
         <div className="mt-3.5 sm:mt-5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4">
-          {choices.map((id, idx) => {
+          {choices.map((choice, idx) => {
+            const { id, rarity } = choice;
             const def = UPGRADE_DEFS_BY_ID[id];
             const meta = UPGRADE_VISUALS[id];
             const Icon = meta.icon;
             const currentLvl = upgrades[id] ?? 0;
-            const nextLvl = currentLvl + 1;
-            const isRepair = Boolean(def.isRepair);
-            const palette = isRepair
-              ? PALETTE_REPAIR
-              : isSuperior
-                ? PALETTE_SUPERIOR
-                : PALETTE_COMMON;
+            const levelGain = computeLevelGainForChoice(def, currentLvl, rarity);
+            const nextLvl = Math.min(def.maxLevel, currentLvl + levelGain);
+            const palette = RARITY_PALETTES[rarity];
+            const isLegendary = rarity === 'legendary';
 
             const levelLabel =
               currentLvl === 0
-                ? t('upgrade.newBadge')
-                : t('upgrade.level', { next: nextLvl, max: def.maxLevel });
+                ? def.exclusiveBoss
+                  ? t('boss.exclusiveBadge')
+                  : t('upgrade.newBadge')
+                : t('upgrade.levelDelta', { from: currentLvl, to: nextLvl });
+
+            const effectText = formatConcreteEffect(id, rarity, currentLvl, nextLvl, levelGain, t);
 
             return (
               <button
-                key={id}
+                key={`${rerollSeq}-${id}`}
                 type="button"
                 onClick={() => onSelect(id)}
                 onMouseEnter={onHover}
-                style={{ animationDelay: isOpen ? `${idx * 45}ms` : undefined }}
+                style={{ animationDelay: isOpen ? `${idx * 60}ms` : undefined }}
                 className={`${
                   isOpen ? 'animate-upgrade-card' : ''
                 } group relative flex sm:flex-col items-center sm:items-stretch gap-3 sm:gap-0 overflow-hidden rounded-sm border p-3.5 sm:p-4 text-left sm:text-center transition-[transform,border-color,background-color] duration-150 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 ${palette.surfaceClass} ${palette.focusClass}`}
               >
+                {/* Legendary gentle opacity-only pulsing edge glow */}
+                {isLegendary && (
+                  <span
+                    aria-hidden="true"
+                    className="animate-legendary-glow pointer-events-none absolute inset-0 rounded-sm border border-[#FFD48A]/85"
+                  />
+                )}
+
                 {/* Top & Bottom Illuminated Hairlines */}
                 <span
                   aria-hidden="true"
-                  className={`pointer-events-none absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-current to-transparent opacity-45 group-hover:opacity-100 transition-opacity duration-200 ${palette.textAccentClass}`}
+                  className={`pointer-events-none absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-current to-transparent opacity-55 group-hover:opacity-100 transition-opacity duration-200 ${palette.textAccentClass}`}
                 />
                 <span
                   aria-hidden="true"
@@ -208,41 +343,22 @@ export const UpgradeModal = memo(function UpgradeModal({
 
                 {/* Card Top Metadata Bar (Desktop/Tablet) */}
                 <div className="hidden sm:flex items-center justify-between gap-2 pb-2.5 border-b border-[#F4EFE6]/8">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="flex items-center gap-1" aria-hidden="true">
-                      {Array.from({ length: def.maxLevel }).map((_, pipIdx) => {
-                        const stateClass =
-                          pipIdx < currentLvl
-                            ? palette.pipFilledClass
-                            : pipIdx === currentLvl
-                              ? palette.pipNextClass
-                              : 'border-[#F4EFE6]/22 bg-transparent';
-                        return (
-                          <span
-                            key={pipIdx}
-                            className={`h-1.5 w-1.5 rotate-45 border ${stateClass}`}
-                          />
-                        );
-                      })}
-                    </span>
-                    <span
-                      className={`font-mono text-[10px] font-semibold tracking-[0.12em] tabular-nums whitespace-nowrap ${
-                        currentLvl === 0 ? palette.textAccentClass : 'text-[#F4EFE6]/72'
-                      }`}
-                    >
-                      {levelLabel}
-                    </span>
-                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-[0.1em] uppercase ${palette.badgeClass}`}
+                  >
+                    <RarityShapeIcon rarity={rarity} className="h-2.5 w-2.5 shrink-0" />
+                    <span>{t(palette.labelKey)}</span>
+                  </span>
 
                   <span
                     aria-hidden="true"
-                    className={`font-mono text-[11px] font-semibold tabular-nums text-[#F4EFE6]/40 group-hover:text-current transition-colors ${palette.textAccentClass}`}
+                    className={`font-mono text-[11px] font-semibold tabular-nums text-[#F4EFE6]/45 group-hover:text-current transition-colors ${palette.textAccentClass}`}
                   >
                     {idx + 1}
                   </span>
                 </div>
 
-                {/* Astrolabe Emblem Medallion */}
+                {/* Emblem Medallion */}
                 <div className="relative flex h-12 w-12 sm:h-14 sm:w-14 shrink-0 sm:mx-auto sm:my-3 items-center justify-center">
                   <svg
                     viewBox="0 0 64 64"
@@ -280,7 +396,7 @@ export const UpgradeModal = memo(function UpgradeModal({
                   </div>
                 </div>
 
-                {/* Title, Hairline Divider & Description */}
+                {/* Title, Rarity (mobile), Level Pips & Concrete Effect */}
                 <div className="min-w-0 flex-1 flex flex-col sm:items-center">
                   <div className="flex items-center justify-between gap-2 sm:justify-center">
                     <h3
@@ -288,39 +404,46 @@ export const UpgradeModal = memo(function UpgradeModal({
                     >
                       {t(meta.nameKey)}
                     </h3>
-                    <div className="flex sm:hidden items-center gap-1.5 shrink-0">
-                      <span className="flex items-center gap-0.5" aria-hidden="true">
-                        {Array.from({ length: def.maxLevel }).map((_, pipIdx) => {
-                          const stateClass =
-                            pipIdx < currentLvl
-                              ? palette.pipFilledClass
-                              : pipIdx === currentLvl
-                                ? palette.pipNextClass
-                                : 'border-[#F4EFE6]/22 bg-transparent';
-                          return (
-                            <span
-                              key={pipIdx}
-                              className={`h-1.5 w-1.5 rotate-45 border ${stateClass}`}
-                            />
-                          );
-                        })}
-                      </span>
-                      <span
-                        className={`font-mono text-[10px] font-semibold tracking-wider tabular-nums ${
-                          currentLvl === 0 ? palette.textAccentClass : 'text-[#F4EFE6]/72'
-                        }`}
-                      >
-                        {levelLabel}
-                      </span>
-                    </div>
+                    <span
+                      className={`inline-flex sm:hidden items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-[0.08em] uppercase shrink-0 ${palette.badgeClass}`}
+                    >
+                      <RarityShapeIcon rarity={rarity} className="h-2.5 w-2.5 shrink-0" />
+                      <span>{t(palette.labelKey)}</span>
+                    </span>
                   </div>
 
-                  <span
-                    aria-hidden="true"
-                    className={`hidden sm:block my-2 h-px w-12 origin-center scale-x-100 group-hover:scale-x-150 bg-gradient-to-r from-transparent via-current to-transparent opacity-35 group-hover:opacity-80 transition-[transform,opacity] duration-200 ${palette.textAccentClass}`}
-                  />
+                  {/* Level pips + gain indicator */}
+                  <div className="mt-1.5 flex items-center sm:justify-center gap-1.5">
+                    <span className="flex items-center gap-1" aria-hidden="true">
+                      {Array.from({ length: def.maxLevel }).map((_, pipIdx) => {
+                        const stateClass =
+                          pipIdx < currentLvl
+                            ? palette.pipFilledClass
+                            : pipIdx < nextLvl
+                              ? palette.pipNextClass
+                              : 'border-[#F4EFE6]/22 bg-transparent';
+                        return (
+                          <span
+                            key={pipIdx}
+                            className={`h-1.5 w-1.5 rotate-45 border ${stateClass}`}
+                          />
+                        );
+                      })}
+                    </span>
+                    <span
+                      className={`font-mono text-[10px] font-semibold tracking-[0.08em] tabular-nums whitespace-nowrap ${
+                        currentLvl === 0 || levelGain >= 2 ? palette.textAccentClass : 'text-[#F4EFE6]/78'
+                      }`}
+                    >
+                      {levelLabel}
+                    </span>
+                  </div>
 
-                  <p className="mt-1 sm:mt-0 text-xs leading-relaxed text-[#F4EFE6]/76">
+                  <p className={`mt-1.5 font-mono text-[11px] font-semibold ${palette.textAccentClass}`}>
+                    {effectText}
+                  </p>
+
+                  <p className="mt-1 text-xs leading-relaxed text-[#F4EFE6]/72">
                     {t(meta.descKey)}
                   </p>
                 </div>
@@ -329,10 +452,38 @@ export const UpgradeModal = memo(function UpgradeModal({
           })}
         </div>
 
-        <p className="mt-3 sm:mt-5 text-center font-mono text-[11px] text-[#F4EFE6]/48">
-          {t('upgrade.hint')}
-        </p>
+        {/* Reroll Action & Shortcut Hint */}
+        <div className="mt-4 sm:mt-5 flex flex-col sm:flex-row items-center justify-between gap-2.5 border-t border-[#F4EFE6]/10 pt-3">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onReroll}
+              disabled={!canReroll}
+              onMouseEnter={canReroll ? onHover : undefined}
+              className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-sm border px-4 font-mono text-xs font-semibold tracking-[0.08em] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7AE4FF] whitespace-nowrap ${
+                canReroll
+                  ? 'border-[#5CE1FF]/60 bg-[#0F263B] text-[#9EEBFF] hover:border-[#7AE4FF] hover:bg-[#14334F] cursor-pointer'
+                  : 'border-[#F4EFE6]/18 bg-[#101826]/60 text-[#F4EFE6]/38 cursor-not-allowed opacity-60'
+              }`}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t('upgrade.rerollBtn', { count: rerolls })}</span>
+            </button>
+            {!canReroll && (
+              <span className="font-mono text-[11px] text-[#F4EFE6]/45">
+                {t('upgrade.rerollEmpty')}
+              </span>
+            )}
+          </div>
+
+          <p className="text-center sm:text-right font-mono text-[11px] text-[#F4EFE6]/50">
+            {t('upgrade.hint')}
+          </p>
+        </div>
       </div>
     </div>
   );
-});
+}
+
+export const UpgradeModal = memo(UpgradeModalInner);
+export default UpgradeModal;

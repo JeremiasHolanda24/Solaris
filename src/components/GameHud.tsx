@@ -1,7 +1,14 @@
 import { memo } from 'react';
-import { Pause, Play, Settings, Zap } from 'lucide-react';
-import { BossKind, TouchPoint, UPGRADE_CATALOG, UpgradeId } from '../game/types';
-import { useI18n } from '../i18n';
+import { Pause, Play, Settings, Shield, Zap } from 'lucide-react';
+import {
+  BossKind,
+  ShipId,
+  TouchPoint,
+  UPGRADE_CATALOG,
+  UpgradeId,
+  isMainBossKind,
+} from '../game/types';
+import { TranslationKey, useI18n } from '../i18n';
 import { UPGRADE_VISUALS } from './upgradeVisuals';
 
 const numberFormatCache = new Map<string, Intl.NumberFormat>();
@@ -69,6 +76,7 @@ interface WaveOverdriveHudProps {
   overdriveRatio: number;
   warningActive: boolean;
   isCriticalHp: boolean;
+  shipId?: ShipId;
   hudScale: number;
 }
 
@@ -78,6 +86,7 @@ export const WaveOverdriveHud = memo(function WaveOverdriveHud({
   overdriveRatio,
   warningActive,
   isCriticalHp,
+  shipId,
   hudScale,
 }: WaveOverdriveHudProps) {
   const { t } = useI18n();
@@ -90,6 +99,16 @@ export const WaveOverdriveHud = memo(function WaveOverdriveHud({
         <span className="shrink-0 font-display text-xs sm:text-sm text-[#E8B84B]">
           {t('hud.wave', { wave })}
         </span>
+        {shipId && (
+          <>
+            <span aria-hidden="true" className="hidden md:inline shrink-0 text-[#E8B84B]/40">
+              ·
+            </span>
+            <span className="hidden md:inline shrink-0 font-mono text-[10px] tracking-[0.1em] text-[#7AE4FF]/85">
+              {t(`ship.${shipId}.name` as TranslationKey)}
+            </span>
+          </>
+        )}
         <span aria-hidden="true" className="hidden sm:inline shrink-0 text-[#E8B84B]/40">
           ·
         </span>
@@ -147,6 +166,7 @@ interface ShieldsHullHudProps {
   repairAnimRatio: number;
   repairPulseId: number;
   hullHealProgress: number;
+  bastilhaShieldActive?: boolean;
   hudScale: number;
 }
 
@@ -157,6 +177,7 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
   repairAnimRatio,
   repairPulseId,
   hullHealProgress,
+  bastilhaShieldActive = false,
   hudScale,
 }: ShieldsHullHudProps) {
   const { t } = useI18n();
@@ -231,6 +252,12 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
             );
           })}
         </div>
+        {bastilhaShieldActive && (
+          <Shield
+            className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 text-[#7AE4FF]"
+            aria-label={t('hud.shieldReady')}
+          />
+        )}
         <span
           className={`hidden sm:inline shrink-0 font-mono text-xs tabular-nums transition-colors duration-100 ${
             flashing
@@ -319,6 +346,9 @@ export const WaveBannerHud = memo(function WaveBannerHud({
   waveBanner,
   hudScale,
 }: WaveBannerHudProps) {
+  const nlIndex = waveBanner.indexOf('\n');
+  const title = nlIndex >= 0 ? waveBanner.slice(0, nlIndex) : waveBanner;
+  const subtitle = nlIndex >= 0 ? waveBanner.slice(nlIndex + 1) : '';
   return (
     <div
       className={visible ? 'self-center text-center max-w-full px-2' : 'hidden'}
@@ -326,8 +356,13 @@ export const WaveBannerHud = memo(function WaveBannerHud({
       aria-hidden={!visible}
     >
       <div className="font-display text-2xl sm:text-3xl tracking-[0.22em] text-[#E8B84B] truncate">
-        {waveBanner}
+        {title}
       </div>
+      {subtitle && (
+        <div className="mt-0.5 font-mono text-[11px] sm:text-xs tracking-[0.14em] text-[#F4EFE6]/82 truncate">
+          {subtitle}
+        </div>
+      )}
     </div>
   );
 });
@@ -465,6 +500,32 @@ interface BossHealthBarHudProps {
   hudScale: number;
 }
 
+const BOSS_HUD_COLORS: Record<BossKind, string> = {
+  SENTINEL: '#E8B84B',
+  REAPER: '#3EC1B0',
+  PRISM_MOTHER: '#7AE4FF',
+  DREADNOUGHT: '#FF7B66',
+  HYDRA: '#E888FF',
+  ECLIPSE: '#D99B38',
+};
+
+const BOSS_NAME_KEYS: Record<
+  BossKind,
+  | 'boss.SENTINEL.name'
+  | 'boss.REAPER.name'
+  | 'boss.PRISM_MOTHER.name'
+  | 'boss.DREADNOUGHT.name'
+  | 'boss.HYDRA.name'
+  | 'boss.ECLIPSE.name'
+> = {
+  SENTINEL: 'boss.SENTINEL.name',
+  REAPER: 'boss.REAPER.name',
+  PRISM_MOTHER: 'boss.PRISM_MOTHER.name',
+  DREADNOUGHT: 'boss.DREADNOUGHT.name',
+  HYDRA: 'boss.HYDRA.name',
+  ECLIPSE: 'boss.ECLIPSE.name',
+};
+
 export const BossHealthBarHud = memo(function BossHealthBarHud({
   visible,
   bossKind,
@@ -473,8 +534,11 @@ export const BossHealthBarHud = memo(function BossHealthBarHud({
   hudScale,
 }: BossHealthBarHudProps) {
   const { t } = useI18n();
-  const isMainBoss = bossKind === 'BOSS';
+  const isMainBoss = isMainBossKind(bossKind);
   const isEnraged = isMainBoss && bossPhase >= 3;
+  const isPrismMother = bossKind === 'PRISM_MOTHER';
+  const accentColor = bossKind ? BOSS_HUD_COLORS[bossKind] : '#E8B84B';
+  const nameKey = bossKind ? BOSS_NAME_KEYS[bossKind] : 'boss.mini.name';
   const clamped = Math.max(0, Math.min(1, bossHpRatio));
 
   return (
@@ -488,18 +552,15 @@ export const BossHealthBarHud = memo(function BossHealthBarHud({
       aria-hidden={!visible || bossKind === null}
     >
       <div className="flex items-center justify-between w-full gap-2 text-[10px] sm:text-xs font-mono tracking-wider">
-        <span
-          className={`font-display font-semibold truncate ${
-            isMainBoss ? 'text-[#FF7B66]' : 'text-[#E8B84B]'
-          }`}
-        >
-          {t(isMainBoss ? 'boss.main.name' : 'boss.mini.name')}
+        <span className="font-display font-semibold truncate" style={{ color: accentColor }}>
+          {t(nameKey)}
         </span>
         {isMainBoss && (
           <span
             className={`shrink-0 font-semibold ${
-              isEnraged ? 'text-[#FF7B66] animate-warning-pulse-fast' : 'text-[#F4EFE6]/75'
+              isEnraged ? 'animate-warning-pulse-fast' : 'text-[#F4EFE6]/75'
             }`}
+            style={isEnraged ? { color: accentColor } : undefined}
           >
             {isEnraged ? t('boss.enrage') : t('boss.phase', { phase: bossPhase })}
           </span>
@@ -507,27 +568,30 @@ export const BossHealthBarHud = memo(function BossHealthBarHud({
       </div>
 
       <div
-        className={`relative h-2 w-full overflow-hidden rounded-xs bg-[#0B1320]/85 border ${
-          isMainBoss ? 'border-[#FF7B66]/55' : 'border-[#E8B84B]/45'
-        }`}
+        className="relative h-2 w-full overflow-hidden rounded-xs bg-[#0B1320]/85 border"
+        style={{ borderColor: `${accentColor}8C` }}
       >
         <div
-          className={`h-full origin-left transition-transform duration-75 ${
-            isMainBoss ? 'bg-[#FF7B66]' : 'bg-[#E8B84B]'
-          }`}
-          style={{ transform: `scaleX(${clamped})` }}
+          className="h-full origin-left transition-transform duration-75"
+          style={{ transform: `scaleX(${clamped})`, backgroundColor: accentColor }}
         />
         {isMainBoss && (
           <>
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-0 bottom-0 left-[33%] w-px bg-[#0B1320]/70"
+              className="pointer-events-none absolute top-0 bottom-0 left-[33%] w-px bg-[#0B1320]/75"
             />
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-0 bottom-0 left-[66%] w-px bg-[#0B1320]/70"
+              className="pointer-events-none absolute top-0 bottom-0 left-[66%] w-px bg-[#0B1320]/75"
             />
           </>
+        )}
+        {isPrismMother && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 bottom-0 left-1/2 w-px bg-[#0B1320]/75"
+          />
         )}
       </div>
     </div>
@@ -582,15 +646,13 @@ export const UpgradesHud = memo(function UpgradesHud({
             }`}
           >
             <Icon className="h-3.5 w-3.5" />
-            {item.level > 1 && (
-              <span
-                className={`absolute -bottom-0.5 -right-0.5 rounded-[1px] border bg-[#0B1422] px-0.5 font-mono text-[8px] font-bold leading-none tabular-nums text-[#F4EFE6] ${
-                  item.isSuperior ? 'border-[#FF7B66]/45' : 'border-[#E8B84B]/40'
-                }`}
-              >
-                {item.level}
-              </span>
-            )}
+            <span
+              className={`absolute -bottom-0.5 -right-0.5 rounded-[1px] border bg-[#0B1422] px-0.5 font-mono text-[8px] font-bold leading-none tabular-nums text-[#F4EFE6] ${
+                item.isSuperior ? 'border-[#FF7B66]/45' : 'border-[#E8B84B]/40'
+              }`}
+            >
+              {item.level}
+            </span>
           </div>
         );
       })}

@@ -2,12 +2,15 @@ import { Profiler, Suspense, lazy, useCallback, useEffect, useRef, useState } fr
 import {
   ArrowLeft,
   BookOpen,
+  Download,
   ExternalLink,
   Maximize2,
   Minimize2,
   Play,
+  Rocket,
   RotateCcw,
   RotateCw,
+  Save,
   Settings,
   Smartphone,
   X,
@@ -24,7 +27,6 @@ import {
   WaveOverdriveHud,
 } from './components/GameHud';
 import { TitleLockup } from './components/TitleLockup';
-import { UpgradeModal } from './components/UpgradeModal';
 import { LORE_ENTRIES, getLoreText } from './data/lore';
 
 import type { BenchmarkViewState } from './components/BenchmarkModal';
@@ -35,10 +37,28 @@ const loadTutorialModal = () =>
   import('./components/TutorialModal').then((m) => ({ default: m.TutorialModal }));
 const loadBenchmarkModal = () =>
   import('./components/BenchmarkModal').then((m) => ({ default: m.BenchmarkModal }));
+const loadSaveConfirmModal = () =>
+  import('./components/SaveConfirmModal').then((m) => ({ default: m.SaveConfirmModal }));
+const loadCountdownOverlay = () =>
+  import('./components/CountdownOverlay').then((m) => ({ default: m.CountdownOverlay }));
+const loadGameOverSummary = () =>
+  import('./components/GameOverSummary').then((m) => ({ default: m.GameOverSummary }));
+const loadAchievementToast = () =>
+  import('./components/AchievementToast').then((m) => ({ default: m.AchievementToast }));
+const loadUpgradeModal = () =>
+  import('./components/UpgradeModal').then((m) => ({ default: m.UpgradeModal }));
+const loadHangarModal = () =>
+  import('./components/HangarModal').then((m) => ({ default: m.HangarModal }));
 
 const SettingsModal = lazy(loadSettingsModal);
 const TutorialModal = lazy(loadTutorialModal);
 const BenchmarkModal = lazy(loadBenchmarkModal);
+const SaveConfirmModal = lazy(loadSaveConfirmModal);
+const CountdownOverlay = lazy(loadCountdownOverlay);
+const GameOverSummary = lazy(loadGameOverSummary);
+const AchievementToast = lazy(loadAchievementToast);
+const UpgradeModal = lazy(loadUpgradeModal);
+const HangarModal = lazy(loadHangarModal);
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS, GameAudio } from './game/audio';
 import {
   BENCHMARK_DIAGNOSTIC_SCENES,
@@ -61,11 +81,17 @@ import {
   saveIsolationRunToHistory,
 } from './game/benchmark';
 import { SolarisEngine } from './game/engine';
+import { HangarData, loadHangarData } from './game/hangar';
+import { SaveSummary, loadSaveSummary } from './game/save';
 import {
+  AchievementId,
   DEFAULT_GAMEPLAY_SETTINGS,
   DEFAULT_GRAPHICS_SETTINGS,
   DEFAULT_KEYBOARD_CONTROL_SETTINGS,
   DEFAULT_MOBILE_CONTROL_SETTINGS,
+  HangarUnlockToast,
+  ShipId,
+  SkinId,
   EffectiveQuality,
   FpsLimit,
   FpsSample,
@@ -76,12 +102,14 @@ import {
   KeyBindingSlot,
   KeyboardControlSettings,
   MobileControlSettings,
+  RunSummaryData,
   TouchPoint,
+  UpgradeChoice,
   UpgradeId,
   formatBindingPair,
   formatMovementLabel,
 } from './game/types';
-import { useI18n } from './i18n';
+import { TranslationKey, useI18n } from './i18n';
 
 export type GameplaySettingsPatch = Partial<
   Omit<GameplaySettings, 'mobileControls' | 'keyboardControls' | 'graphics'>
@@ -233,7 +261,7 @@ function loadGameplaySettings(): GameplaySettings {
   }
 }
 
-const EMPTY_UPGRADE_CHOICES: readonly UpgradeId[] = [];
+const EMPTY_UPGRADE_CHOICES: readonly UpgradeChoice[] = [];
 const EMPTY_UPGRADES: Readonly<Record<string, number>> = {};
 
 const INITIAL_HUD: HudSnapshot = {
@@ -263,8 +291,13 @@ const INITIAL_HUD: HudSnapshot = {
   bossPhase: 1,
   upgradeTier: null,
   upgradeChoices: EMPTY_UPGRADE_CHOICES,
+  upgradeRerolls: 1,
+  upgradeRerollSeq: 0,
   upgrades: EMPTY_UPGRADES,
   upgradesVersion: 0,
+  countdown: 0,
+  shipId: 'SOLARIS',
+  bastilhaShieldActive: false,
 };
 
 function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
@@ -295,7 +328,12 @@ function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
     a.bossPhase === b.bossPhase &&
     a.upgradeTier === b.upgradeTier &&
     a.upgradeChoices === b.upgradeChoices &&
-    a.upgradesVersion === b.upgradesVersion
+    a.upgradeRerolls === b.upgradeRerolls &&
+    a.upgradeRerollSeq === b.upgradeRerollSeq &&
+    a.upgradesVersion === b.upgradesVersion &&
+    a.countdown === b.countdown &&
+    a.shipId === b.shipId &&
+    a.bastilhaShieldActive === b.bastilhaShieldActive
   );
 }
 
@@ -419,6 +457,17 @@ export default function App() {
   );
   const benchmarkSelectionRef = useRef<BenchmarkQualityChoice>(benchmarkSelection);
   benchmarkSelectionRef.current = benchmarkSelection;
+  const [saveSummary, setSaveSummary] = useState<SaveSummary | null>(() => loadSaveSummary());
+  const [saveConfirmMode, setSaveConfirmMode] = useState<'load' | 'new' | null>(null);
+  const [saveToast, setSaveToast] = useState<'saved' | 'error' | null>(null);
+  const saveToastTimerRef = useRef<number | null>(null);
+  const [runSummary, setRunSummary] = useState<RunSummaryData | null>(null);
+  const [achievementToast, setAchievementToast] = useState<AchievementId | null>(null);
+  const achievementToastTimerRef = useRef<number | null>(null);
+  const [showHangar, setShowHangar] = useState(false);
+  const [hangarData, setHangarData] = useState<HangarData>(() => loadHangarData());
+  const [hangarUnlockToast, setHangarUnlockToast] = useState<HangarUnlockToast | null>(null);
+  const hangarToastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -465,6 +514,35 @@ export default function App() {
     engine.setGameplaySettings(loadGameplaySettings());
     engine.setDebugProfiling(isDebugMode);
     engine.setRotated90(false);
+    engine.setOnSaveChanged((summary) => {
+      setSaveSummary(summary);
+    });
+    engine.setOnRunComplete((summary) => {
+      void loadGameOverSummary();
+      setRunSummary(summary);
+    });
+    engine.setOnAchievementUnlocked((id) => {
+      void loadAchievementToast();
+      setAchievementToast(id);
+      if (achievementToastTimerRef.current !== null) {
+        window.clearTimeout(achievementToastTimerRef.current);
+      }
+      achievementToastTimerRef.current = window.setTimeout(() => {
+        setAchievementToast(null);
+        achievementToastTimerRef.current = null;
+      }, 2500);
+    });
+    engine.setOnHangarUnlock((item) => {
+      setHangarData(engine.getHangarData());
+      setHangarUnlockToast(item);
+      if (hangarToastTimerRef.current !== null) {
+        window.clearTimeout(hangarToastTimerRef.current);
+      }
+      hangarToastTimerRef.current = window.setTimeout(() => {
+        setHangarUnlockToast(null);
+        hangarToastTimerRef.current = null;
+      }, 2500);
+    });
     engineRef.current = engine;
     engine.startLoop();
 
@@ -486,6 +564,10 @@ export default function App() {
     const preloadModalChunks = () => {
       if (!tutorialDisabledRef.current) {
         void loadTutorialModal();
+      }
+      if (loadSaveSummary() !== null) {
+        void loadSaveConfirmModal();
+        void loadCountdownOverlay();
       }
       if (new URLSearchParams(window.location.search).get('benchmark') === '1') {
         void loadBenchmarkModal();
@@ -513,8 +595,24 @@ export default function App() {
         window.clearTimeout(autoQualityToastTimerRef.current);
         autoQualityToastTimerRef.current = null;
       }
+      if (saveToastTimerRef.current !== null) {
+        window.clearTimeout(saveToastTimerRef.current);
+        saveToastTimerRef.current = null;
+      }
+      if (achievementToastTimerRef.current !== null) {
+        window.clearTimeout(achievementToastTimerRef.current);
+        achievementToastTimerRef.current = null;
+      }
+      if (hangarToastTimerRef.current !== null) {
+        window.clearTimeout(hangarToastTimerRef.current);
+        hangarToastTimerRef.current = null;
+      }
       audio.stopPauseHum();
       audio.stopWarningVoice();
+      engine.setOnSaveChanged(undefined);
+      engine.setOnRunComplete(undefined);
+      engine.setOnAchievementUnlocked(undefined);
+      engine.setOnHangarUnlock(undefined);
       engine.destroy();
       engineRef.current = null;
     };
@@ -756,7 +854,7 @@ export default function App() {
 
   const handleOpenSettings = useCallback(() => {
     audioRef.current?.playUiClick('secondary');
-    if (hud.state === 'PLAYING') {
+    if (hud.state === 'PLAYING' || hud.state === 'COUNTDOWN') {
       settingsAutoPausedRef.current = true;
       engineRef.current?.togglePause();
     } else {
@@ -978,8 +1076,10 @@ export default function App() {
   useEffect(() => {
     const benchmarkDialogBlocking =
       benchmarkView !== 'closed' && benchmarkView !== 'running';
-    engineRef.current?.setInputSuspended(showSettings || benchmarkDialogBlocking);
-  }, [showSettings, benchmarkView]);
+    engineRef.current?.setInputSuspended(
+      showSettings || benchmarkDialogBlocking || saveConfirmMode !== null
+    );
+  }, [showSettings, benchmarkView, saveConfirmMode]);
 
   useEffect(() => {
     const muteSlot = gameplaySettings.keyboardControls.mute;
@@ -1009,8 +1109,21 @@ export default function App() {
     };
   }, [gameplaySettings.keyboardControls.mute, handleToggleMute, handleCloseSettings, showSettings]);
 
+  const triggerSaveToast = useCallback((kind: 'saved' | 'error') => {
+    setSaveToast(kind);
+    if (saveToastTimerRef.current !== null) {
+      window.clearTimeout(saveToastTimerRef.current);
+    }
+    saveToastTimerRef.current = window.setTimeout(() => {
+      setSaveToast(null);
+      saveToastTimerRef.current = null;
+    }, 1500);
+  }, []);
+
   const handleStart = useCallback(() => {
     audioRef.current?.playUiClick('primary');
+    setSaveConfirmMode(null);
+    setRunSummary(null);
     setShowLore(false);
     setShowSettings(false);
     setShowTutorial(false);
@@ -1019,18 +1132,88 @@ export default function App() {
     engineRef.current?.startNewGame();
   }, []);
 
+  const handleRequestNewGame = useCallback(() => {
+    const current = loadSaveSummary();
+    setSaveSummary(current);
+    if (current && hud.state !== 'GAME_OVER') {
+      audioRef.current?.playUiClick('secondary');
+      void loadSaveConfirmModal();
+      setSaveConfirmMode('new');
+      return;
+    }
+    handleStart();
+  }, [handleStart, hud.state]);
+
+  const handleSaveGame = useCallback(() => {
+    const ok = engineRef.current?.saveGameNow() ?? false;
+    audioRef.current?.playUiClick(ok ? 'primary' : 'secondary');
+    triggerSaveToast(ok ? 'saved' : 'error');
+  }, [triggerSaveToast]);
+
+  const handleConfirmLoad = useCallback(() => {
+    audioRef.current?.playUiClick('primary');
+    setSaveConfirmMode(null);
+    setRunSummary(null);
+    setShowLore(false);
+    setShowSettings(false);
+    setShowTutorial(false);
+    settingsAutoPausedRef.current = false;
+    void loadCountdownOverlay();
+    engineRef.current?.setTutorialActive(false);
+    const loaded = engineRef.current?.loadSavedGame() ?? false;
+    if (!loaded) {
+      setSaveSummary(null);
+    }
+  }, []);
+
+  const handleRequestLoad = useCallback(() => {
+    const current = loadSaveSummary();
+    setSaveSummary(current);
+    if (!current) return;
+    if (hud.state === 'TITLE_MENU') {
+      handleConfirmLoad();
+      return;
+    }
+    audioRef.current?.playUiClick('secondary');
+    void loadSaveConfirmModal();
+    setSaveConfirmMode('load');
+  }, [handleConfirmLoad, hud.state]);
+
+  const handleCancelSaveConfirm = useCallback(() => {
+    audioRef.current?.playUiClick('tab');
+    setSaveConfirmMode(null);
+  }, []);
+
+  const handleConfirmSaveDialog = useCallback(() => {
+    if (saveConfirmMode === 'load') {
+      handleConfirmLoad();
+    } else if (saveConfirmMode === 'new') {
+      handleStart();
+    }
+  }, [saveConfirmMode, handleConfirmLoad, handleStart]);
+
   const handleTogglePause = useCallback(() => {
     audioRef.current?.playUiClick('secondary');
     setShowLore(false);
+    setSaveConfirmMode(null);
+    if (engineRef.current?.getState() !== 'PAUSED') {
+      setSaveSummary(loadSaveSummary());
+    }
     engineRef.current?.togglePause();
   }, []);
 
   const handleReturnToTitle = useCallback(() => {
     audioRef.current?.playUiClick('secondary');
+    if (engineRef.current?.getState() === 'GAME_OVER') {
+      engineRef.current.clearSavedGame();
+    }
+    setSaveConfirmMode(null);
+    setRunSummary(null);
     setShowLore(false);
     setShowTutorial(false);
     engineRef.current?.setTutorialActive(false);
     engineRef.current?.returnToTitle();
+    setSaveSummary(loadSaveSummary());
   }, []);
 
   const handleOpenLore = useCallback(() => {
@@ -1078,7 +1261,12 @@ export default function App() {
     engineRef.current?.selectUpgrade(id);
   }, []);
 
+  const handleRerollUpgrades = useCallback(() => {
+    engineRef.current?.rerollUpgrades();
+  }, []);
+
   const isPlaying = hud.state === 'PLAYING';
+  const isCountdown = hud.state === 'COUNTDOWN';
   const isTitle = hud.state === 'TITLE_MENU';
   const isCutscene = hud.state === 'INTRO_CUTSCENE';
   const isPaused = hud.state === 'PAUSED';
@@ -1116,7 +1304,8 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     if (needsLandscape) {
-      if (engine.getState() === 'PLAYING') {
+      const currentState = engine.getState();
+      if (currentState === 'PLAYING' || currentState === 'COUNTDOWN') {
         portraitAutoPausedRef.current = true;
         engine.togglePause();
       }
@@ -1187,15 +1376,15 @@ export default function App() {
           />
 
           {/* Top-left settings button & fullscreen toggle (>= 44px touch target) */}
-          <div className="relative z-10 flex items-center justify-start gap-2">
+          <div className="relative z-10 flex items-center justify-start gap-2.5">
             <button
               type="button"
               onClick={handleOpenSettings}
               onMouseEnter={playHover}
               aria-label={t('common.settings')}
-              className="group flex h-11 w-11 items-center justify-center rounded-md border border-[#E8B84B]/30 bg-[#0B1320]/75 text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#132035] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer"
+              className="solaris-btn-utility group flex h-11 w-11 items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer"
             >
-              <Settings className="h-5 w-5 transition-transform duration-200 group-hover:rotate-45" />
+              <Settings className="h-[18px] w-[18px] transition-transform duration-200 group-hover:rotate-45" />
             </button>
             {!isStandalonePwa && (
               <button
@@ -1204,9 +1393,10 @@ export default function App() {
                   audioRef.current?.playUiClick('tab');
                   void handleToggleFullscreen();
                 }}
+                onMouseEnter={playHover}
                 aria-label={isFullscreen ? t('title.exitFullscreenAria') : t('title.fullscreenAria')}
                 aria-pressed={isFullscreen}
-                className="flex h-11 items-center gap-1.5 rounded-md border border-[#E8B84B]/30 bg-[#0B1320]/75 px-3 text-xs font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#132035] whitespace-nowrap cursor-pointer"
+                className="solaris-btn-utility flex h-11 items-center gap-2 px-3.5 text-[11px] font-semibold uppercase tracking-[0.1em] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer"
               >
                 {isFullscreen ? (
                   <Minimize2 className="h-3.5 w-3.5" />
@@ -1222,33 +1412,76 @@ export default function App() {
           <div className="relative z-10 max-w-md lg:max-w-xl space-y-3 sm:space-y-5">
             <TitleLockup />
 
-            <p className="max-w-sm sm:max-w-md text-xs sm:text-base leading-relaxed text-[#F4EFE6]/80">
+            <p className="max-w-sm sm:max-w-md text-xs sm:text-base leading-relaxed text-[#F4EFE6]/82">
               {t('title.tagline')}
             </p>
 
-            <div className="flex flex-wrap items-center gap-4 sm:gap-6 pt-0.5">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              {saveSummary && (
+                <button
+                  type="button"
+                  onClick={handleRequestLoad}
+                  onMouseEnter={playHover}
+                  className="solaris-btn-primary inline-flex min-h-[52px] flex-col items-center justify-center px-7 sm:px-8 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4EFE6] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span className="relative z-10 inline-flex items-center gap-2 font-display text-sm font-bold uppercase tracking-[0.14em] leading-none">
+                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    {t('save.continue')}
+                  </span>
+                  <span className="relative z-10 mt-1 font-mono text-[10px] font-semibold leading-none tracking-[0.04em] text-[#0B1320]/80 tabular-nums">
+                    {t('save.subtitle', {
+                      wave: saveSummary.wave,
+                      score: saveSummary.score.toLocaleString(numberLocale),
+                    })}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={handleStart}
+                onClick={handleRequestNewGame}
                 onMouseEnter={playHover}
-                className="inline-flex h-11 sm:h-12 items-center justify-center gap-3 rounded-md bg-[#E8B84B] px-7 sm:px-8 text-sm font-semibold tracking-wide text-[#0B1320] transition-transform duration-150 hover:bg-[#F3C966] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4EFE6] whitespace-nowrap shrink-0 cursor-pointer"
+                className={
+                  saveSummary
+                    ? 'solaris-btn-secondary inline-flex min-h-[52px] items-center justify-center gap-2.5 px-6 sm:px-7 font-display text-xs sm:text-sm font-semibold uppercase tracking-[0.14em] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap shrink-0 cursor-pointer'
+                    : 'solaris-btn-primary inline-flex min-h-[50px] sm:min-h-[54px] items-center justify-center gap-2.5 px-8 sm:px-10 font-display text-sm sm:text-[15px] font-bold uppercase tracking-[0.16em] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4EFE6] whitespace-nowrap shrink-0 cursor-pointer'
+                }
               >
-                <Play className="h-4 w-4 fill-current" />
-                {t('title.play')}
+                <Play className="relative z-10 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                <span className="relative z-10">{t('title.play')}</span>
               </button>
 
-              {hud.highScore > 0 && (
-                <div className="text-xs sm:text-sm text-[#F4EFE6]/70">
-                  <span>{t('title.highScore')}</span>
-                  <span aria-hidden="true" className="mx-2 text-[#E8B84B]/50">
-                    ·
-                  </span>
-                  <span className="font-mono font-semibold text-[#E8B84B] tabular-nums">
-                    {hud.highScore.toLocaleString(numberLocale)}
-                  </span>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const eng = engineRef.current;
+                  setHangarData(eng ? eng.getHangarData() : loadHangarData());
+                  setShowHangar(true);
+                }}
+                onMouseEnter={() => {
+                  playHover();
+                  void loadHangarModal();
+                }}
+                className="solaris-btn-secondary group inline-flex min-h-[50px] sm:min-h-[52px] items-center justify-center gap-2.5 px-6 sm:px-7 font-display text-xs sm:text-sm font-semibold uppercase tracking-[0.14em] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Rocket
+                  className="relative z-10 h-4 w-4 text-[#E8B84B] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                  aria-hidden="true"
+                />
+                <span className="relative z-10">{t('title.hangar')}</span>
+              </button>
             </div>
+
+            {hud.highScore > 0 && (
+              <div className="flex items-center gap-2.5 pt-0.5 text-xs sm:text-sm text-[#F4EFE6]/72">
+                <span className="h-px w-5 bg-[#E8B84B]/55" aria-hidden="true" />
+                <span>{t('title.highScore')}</span>
+                <span className="inline-block h-1.5 w-1.5 rotate-45 bg-[#E8B84B]" aria-hidden="true" />
+                <span className="font-mono font-semibold text-[#F6DC93] tabular-nums">
+                  {hud.highScore.toLocaleString(numberLocale)}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Single flat control-hint line adapted to touch vs desktop */}
@@ -1338,6 +1571,7 @@ export default function App() {
                 overdriveRatio={hud.overdriveRatio}
                 warningActive={warningActive}
                 isCriticalHp={hud.hp === 1}
+                shipId={hud.shipId}
                 hudScale={hudScale}
               />
 
@@ -1350,6 +1584,7 @@ export default function App() {
                   repairAnimRatio={hud.repairAnimRatio}
                   repairPulseId={hud.repairPulseId}
                   hullHealProgress={hud.hullHealProgress}
+                  bastilhaShieldActive={hud.bastilhaShieldActive}
                   hudScale={hudScale}
                 />
 
@@ -1399,16 +1634,32 @@ export default function App() {
         </div>
       )}
 
-      {/* UPGRADE SELECTION MODAL (Pre-mounted during active match for zero mount spike) */}
-      {!isTitle && !isCutscene && (
-        <UpgradeModal
-          open={isUpgrade && hud.upgradeTier !== null && hud.upgradeChoices.length > 0 && !showSettings}
-          tier={hud.upgradeTier}
-          choices={hud.upgradeChoices}
-          upgrades={hud.upgrades}
-          onSelect={handleSelectUpgrade}
-          onHover={playHover}
-        />
+      {/* COUNTDOWN OVERLAY (Loaded on demand, integer 5..1) */}
+      {isCountdown && !diagHideHud && hud.countdown > 0 && (
+        <Suspense fallback={null}>
+          <CountdownOverlay
+            countdown={hud.countdown}
+            wave={hud.wave}
+            hudScale={hudScale}
+          />
+        </Suspense>
+      )}
+
+      {/* UPGRADE SELECTION MODAL (Lazy-loaded & memoized) */}
+      {isUpgrade && hud.upgradeTier !== null && hud.upgradeChoices.length > 0 && !showSettings && (
+        <Suspense fallback={null}>
+          <UpgradeModal
+            open={true}
+            tier={hud.upgradeTier}
+            choices={hud.upgradeChoices}
+            rerolls={hud.upgradeRerolls}
+            rerollSeq={hud.upgradeRerollSeq}
+            upgrades={hud.upgrades}
+            onSelect={handleSelectUpgrade}
+            onReroll={handleRerollUpgrades}
+            onHover={playHover}
+          />
+        </Suspense>
       )}
 
       {/* PAUSE MODAL */}
@@ -1429,30 +1680,52 @@ export default function App() {
                 })}
               </p>
 
-              <div className="mt-6 flex flex-col gap-3">
+              <div className="mt-6 flex flex-col gap-2.5">
                 <button
                   type="button"
                   onClick={handleTogglePause}
                   onMouseEnter={playHover}
-                  className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#E8B84B] px-5 text-sm font-semibold text-[#0B1320] transition-colors duration-150 hover:bg-[#F3C966] whitespace-nowrap cursor-pointer"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-md bg-[#E8B84B] px-5 text-sm font-semibold text-[#0B1320] transition-colors duration-150 hover:bg-[#F3C966] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4EFE6] whitespace-nowrap cursor-pointer"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   {t('pause.resume')}
                 </button>
+                <div className={saveSummary ? 'grid grid-cols-2 gap-2.5' : 'flex'}>
+                  <button
+                    type="button"
+                    onClick={handleSaveGame}
+                    onMouseEnter={playHover}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#3EC1B0]/45 bg-[#132035] px-4 text-sm font-medium text-[#7AE4FF] transition-colors duration-150 hover:border-[#7AE4FF] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7AE4FF] whitespace-nowrap cursor-pointer"
+                  >
+                    <Save className="h-4 w-4" />
+                    {t('save.save')}
+                  </button>
+                  {saveSummary && (
+                    <button
+                      type="button"
+                      onClick={handleRequestLoad}
+                      onMouseEnter={playHover}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/35 bg-[#132035] px-4 text-sm font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
+                    >
+                      <Download className="h-4 w-4" />
+                      {t('save.load')}
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={handleOpenLore}
                   onMouseEnter={playHover}
-                  className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/35 bg-[#132035] px-5 text-sm font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#182942] whitespace-nowrap cursor-pointer"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/35 bg-[#132035] px-5 text-sm font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
                 >
                   <BookOpen className="h-4 w-4" />
                   {t('pause.logs')}
                 </button>
                 <button
                   type="button"
-                  onClick={handleStart}
+                  onClick={handleRequestNewGame}
                   onMouseEnter={playHover}
-                  className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/25 bg-transparent px-5 text-sm font-medium text-[#F4EFE6] transition-colors duration-150 hover:border-[#E8B84B] hover:text-[#E8B84B] whitespace-nowrap cursor-pointer"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/25 bg-transparent px-5 text-sm font-medium text-[#F4EFE6] transition-colors duration-150 hover:border-[#E8B84B] hover:text-[#E8B84B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
                 >
                   <RotateCcw className="h-4 w-4" />
                   {t('pause.restart')}
@@ -1461,7 +1734,7 @@ export default function App() {
                   type="button"
                   onClick={handleReturnToTitle}
                   onMouseEnter={playHover}
-                  className="inline-flex h-11 w-full items-center justify-center text-xs font-medium text-[#F4EFE6]/65 transition-colors duration-150 hover:text-[#F4EFE6] whitespace-nowrap cursor-pointer"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-md text-xs font-medium text-[#F4EFE6]/65 transition-colors duration-150 hover:text-[#F4EFE6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
                 >
                   {t('pause.mainMenu')}
                 </button>
@@ -1554,70 +1827,76 @@ export default function App() {
         </div>
       )}
 
-      {/* GAME OVER MODAL */}
+      {/* GAME OVER SUMMARY MODAL (lazy-loaded) */}
       {isGameOver && (
-        <div className="animate-modal-backdrop absolute inset-0 z-30 flex items-center justify-center bg-[#0B1320]/80 p-3 sm:p-4">
-          <div className="animate-modal-panel max-h-[88dvh] w-full max-w-md overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] p-5 sm:p-8 shadow-2xl">
-            <div className="text-center">
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-[0.14em] text-[#F4EFE6]">
-                {t('gameOver.title')}
-              </h2>
-              {hud.newRecord ? (
-                <p className="mt-1.5 text-sm font-medium text-[#E8B84B]">
-                  {t('gameOver.newRecord')}
-                </p>
-              ) : (
-                <p className="mt-1.5 text-sm text-[#F4EFE6]/65">
-                  {t('gameOver.lostShields')}
-                </p>
-              )}
-            </div>
+        <Suspense fallback={null}>
+          <GameOverSummary
+            summary={
+              runSummary ?? {
+                wave: hud.wave,
+                maxWave: hud.wave,
+                score: hud.score,
+                highScore: hud.highScore,
+                newRecord: hud.newRecord,
+                timeSec: 0,
+                kills: hud.kills,
+                killsByType: [],
+                miniBossesDefeated: 0,
+                bossesDefeated: 0,
+                maxCombo: hud.maxCombo,
+                damageTaken: 0,
+                sparksCollected: 0,
+                dashesUsed: 0,
+                shotsFired: 0,
+                shotsHit: 0,
+                accuracyPct: 0,
+                upgrades: { ...hud.upgrades },
+                upgradeRarityCounts: { common: 0, rare: 0, legendary: 0 },
+                rerollsUsed: 0,
+                causeEnemyType: null,
+                unlockedAchievements: [],
+                shipId: hud.shipId,
+                unlockedHangarItems: [],
+                finishedAt: Date.now(),
+              }
+            }
+            onPlayAgain={handleStart}
+            onReturnToMenu={handleReturnToTitle}
+            onHover={playHover}
+          />
+        </Suspense>
+      )}
 
-            <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-y border-[#E8B84B]/18 py-5">
-              <div>
-                <div className="text-xs text-[#F4EFE6]/55">{t('gameOver.score')}</div>
-                <div className="mt-0.5 font-mono text-2xl font-semibold text-[#E8B84B] tabular-nums">
-                  {hud.score.toLocaleString(numberLocale)}
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-[#F4EFE6]/55">{t('gameOver.highScore')}</div>
-                <div className="mt-0.5 font-mono text-2xl font-semibold text-[#F4EFE6] tabular-nums">
-                  {hud.highScore.toLocaleString(numberLocale)}
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-[#F4EFE6]/55">{t('gameOver.waveReached')}</div>
-                <div className="mt-0.5 font-mono text-base font-medium text-[#F4EFE6] tabular-nums">
-                  {t('hud.wave', { wave: hud.wave })}
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-[#F4EFE6]/55">{t('gameOver.killsCombo')}</div>
-                <div className="mt-0.5 font-mono text-base font-medium text-[#F4EFE6] tabular-nums">
-                  {hud.kills} · x{hud.maxCombo}
-                </div>
-              </div>
+      {/* MID-RUN ACHIEVEMENT TOAST */}
+      {achievementToast && (
+        <Suspense fallback={null}>
+          <AchievementToast achievementId={achievementToast} />
+        </Suspense>
+      )}
+      {/* HANGAR UNLOCK TOAST (2.5s, no backdrop-blur) */}
+      {hangarUnlockToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`animate-ach-toast pointer-events-none fixed right-[max(0.75rem,env(safe-area-inset-right))] z-40 flex items-center gap-2.5 rounded-md border border-[#7AE4FF]/60 bg-[#101B2D] px-3.5 py-2 shadow-xl ${
+            achievementToast
+              ? 'top-[calc(max(0.75rem,env(safe-area-inset-top))+3.5rem)]'
+              : 'top-[max(0.75rem,env(safe-area-inset-top))]'
+          }`}
+        >
+          <Rocket className="h-4 w-4 shrink-0 text-[#7AE4FF]" aria-hidden="true" />
+          <div className="min-w-0 leading-tight">
+            <div className="text-[9px] font-semibold uppercase tracking-[0.14em] text-[#E8B84B]">
+              {t(hangarUnlockToast.kind === 'ship' ? 'hangar.shipKind' : 'hangar.skinKind')}
             </div>
-
-            <div className="mt-6 flex items-center gap-3">
-              <button
-                type="button"
-                onClick={handleStart}
-                onMouseEnter={playHover}
-                className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-[#E8B84B] px-5 text-sm font-semibold text-[#0B1320] transition-colors duration-150 hover:bg-[#F3C966] whitespace-nowrap cursor-pointer"
-              >
-                <RotateCcw className="h-4 w-4" />
-                {t('gameOver.playAgain')}
-              </button>
-              <button
-                type="button"
-                onClick={handleReturnToTitle}
-                onMouseEnter={playHover}
-                className="inline-flex h-12 items-center justify-center rounded-md border border-[#E8B84B]/30 px-4 text-sm font-medium text-[#F4EFE6]/85 transition-colors duration-150 hover:border-[#E8B84B] hover:text-[#E8B84B] whitespace-nowrap cursor-pointer"
-              >
-                {t('gameOver.home')}
-              </button>
+            <div className="text-xs font-semibold text-[#F4EFE6] truncate">
+              {t('hangar.unlockedToast', {
+                name: t(
+                  (hangarUnlockToast.kind === 'ship'
+                    ? `ship.${hangarUnlockToast.id}.name`
+                    : `skin.${hangarUnlockToast.id}.name`) as TranslationKey
+                ),
+              })}
             </div>
           </div>
         </div>
@@ -1660,6 +1939,37 @@ export default function App() {
             onPlayTabSound={handlePlayTabSound}
             onCaptureKeyChange={handleCaptureKeyChange}
             onOpenBenchmark={handleOpenBenchmark}
+            onOpenHangar={() => {
+              const eng = engineRef.current;
+              setHangarData(eng ? eng.getHangarData() : loadHangarData());
+              setShowSettings(false);
+              setShowHangar(true);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* HANGAR MODAL (lazy-loaded, no backdrop-blur) */}
+      {showHangar && (
+        <Suspense fallback={null}>
+          <HangarModal
+            hangarData={hangarData}
+            effectiveQuality={effectiveQuality}
+            hudScale={hudScale}
+            getPreviewCanvas={(shipId: ShipId, skinId: SkinId) =>
+              engineRef.current?.getShipPreviewCanvas(shipId, skinId) ?? null
+            }
+            onEquipShip={(shipId: ShipId) => {
+              if (engineRef.current?.equipShip(shipId)) {
+                setHangarData(engineRef.current.getHangarData());
+              }
+            }}
+            onEquipSkin={(skinId: SkinId) => {
+              if (engineRef.current?.equipSkin(skinId)) {
+                setHangarData(engineRef.current.getHangarData());
+              }
+            }}
+            onClose={() => setShowHangar(false)}
           />
         </Suspense>
       )}
@@ -1694,6 +2004,36 @@ export default function App() {
             onHover={playHover}
           />
         </Suspense>
+      )}
+
+      {/* SAVE / LOAD / NEW GAME CONFIRMATION MODAL (Lazy-loaded, no backdrop-blur) */}
+      {saveConfirmMode !== null && (
+        <Suspense fallback={null}>
+          <SaveConfirmModal
+            open={saveConfirmMode !== null}
+            mode={saveConfirmMode}
+            hudScale={hudScale}
+            onConfirm={handleConfirmSaveDialog}
+            onCancel={handleCancelSaveConfirm}
+            onHover={playHover}
+          />
+        </Suspense>
+      )}
+
+      {/* SAVE FEEDBACK TOAST (1.5s) */}
+      {saveToast !== null && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{ zoom: hudScale }}
+          className={`pointer-events-none fixed top-[max(1.25rem,env(safe-area-inset-top))] left-1/2 z-[60] -translate-x-1/2 rounded-md border px-4 py-2 text-xs font-semibold tracking-wide shadow-xl whitespace-nowrap ${
+            saveToast === 'saved'
+              ? 'border-[#7AE4FF]/55 bg-[#0D2234] text-[#7AE4FF]'
+              : 'border-[#FF7B66]/55 bg-[#2A1416] text-[#FF7B66]'
+          }`}
+        >
+          {saveToast === 'saved' ? t('save.savedToast') : t('save.errorToast')}
+        </div>
       )}
 
       {/* SUBTLE AUTO-QUALITY DOWNGRADE TOAST (3s) */}

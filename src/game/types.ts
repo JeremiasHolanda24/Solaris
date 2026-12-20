@@ -3,6 +3,7 @@ import type { Lang } from '../i18n';
 export type GameState =
   | 'TITLE_MENU'
   | 'INTRO_CUTSCENE'
+  | 'COUNTDOWN'
   | 'PLAYING'
   | 'PAUSED'
   | 'UPGRADE'
@@ -21,11 +22,121 @@ export type EnemyType =
   | 'MINI_BOSS'
   | 'BOSS';
 
-export type BossKind = 'MINI_BOSS' | 'BOSS';
+export const ENEMY_TYPE_LIST: readonly EnemyType[] = [
+  'SCOUT',
+  'STRIKER',
+  'BASTION',
+  'SPLITTER',
+  'MINI_SCOUT',
+  'WRAITH',
+  'LANCER',
+  'AEGIS',
+  'PRISM',
+  'MINI_BOSS',
+  'BOSS',
+] as const;
+
+export const ENEMY_TYPE_INDEX: Record<EnemyType, number> = {
+  SCOUT: 0,
+  STRIKER: 1,
+  BASTION: 2,
+  SPLITTER: 3,
+  MINI_SCOUT: 4,
+  WRAITH: 5,
+  LANCER: 6,
+  AEGIS: 7,
+  PRISM: 8,
+  MINI_BOSS: 9,
+  BOSS: 10,
+};
+
+export const ENEMY_TYPE_COUNT = ENEMY_TYPE_LIST.length;
+
+export type AchievementId =
+  | 'firstMiniBoss'
+  | 'bossHunter'
+  | 'untouchable'
+  | 'wave10'
+  | 'wave20'
+  | 'maxCombo'
+  | 'collector'
+  | 'survivor'
+  | 'legendaryLuck'
+  | 'strategist';
+
+export interface UpgradeRarityCounts {
+  common: number;
+  rare: number;
+  legendary: number;
+}
+
+export type ShipId = 'SOLARIS' | 'VESPA' | 'BASTILHA' | 'PRISMA';
+export type SkinId = 'coral' | 'iceBlue' | 'jade' | 'violet' | 'gold';
+
+export interface HangarUnlockToast {
+  kind: 'ship' | 'skin';
+  id: ShipId | SkinId;
+}
+
+export interface RunSummaryData {
+  wave: number;
+  maxWave: number;
+  score: number;
+  highScore: number;
+  newRecord: boolean;
+  timeSec: number;
+  kills: number;
+  killsByType: number[];
+  miniBossesDefeated: number;
+  bossesDefeated: number;
+  maxCombo: number;
+  damageTaken: number;
+  sparksCollected: number;
+  dashesUsed: number;
+  shotsFired: number;
+  shotsHit: number;
+  accuracyPct: number;
+  upgrades: Record<string, number>;
+  upgradeRarityCounts: UpgradeRarityCounts;
+  rerollsUsed: number;
+  shipId: ShipId;
+  unlockedHangarItems: HangarUnlockToast[];
+  causeEnemyType: EnemyType | null;
+  unlockedAchievements: AchievementId[];
+  finishedAt: number;
+}
+
+export type BossKind =
+  | 'SENTINEL'
+  | 'REAPER'
+  | 'PRISM_MOTHER'
+  | 'DREADNOUGHT'
+  | 'HYDRA'
+  | 'ECLIPSE';
+
+export function isMainBossKind(kind: BossKind | null | undefined): boolean {
+  return kind === 'DREADNOUGHT' || kind === 'HYDRA' || kind === 'ECLIPSE';
+}
+
+export function getBossKindForWave(waveNum: number): BossKind {
+  const bossTier = Math.max(1, Math.floor(waveNum / 5));
+  if (bossTier % 2 === 1) {
+    const miniIdx = Math.floor((bossTier - 1) / 2) % 3;
+    return miniIdx === 0 ? 'SENTINEL' : miniIdx === 1 ? 'REAPER' : 'PRISM_MOTHER';
+  }
+  const mainIdx = (Math.floor(waveNum / 10) - 1) % 3;
+  return mainIdx === 0 ? 'DREADNOUGHT' : mainIdx === 1 ? 'HYDRA' : 'ECLIPSE';
+}
 
 export type ParticleKind = 'spark' | 'shard' | 'smoke' | 'star' | 'arc';
 
 export type UpgradeTier = 'common' | 'superior';
+export type UpgradeRarity = 'common' | 'rare' | 'legendary';
+
+export interface UpgradeChoice {
+  id: UpgradeId;
+  rarity: UpgradeRarity;
+}
 
 export type UpgradeId =
   | 'fireRate'
@@ -34,19 +145,26 @@ export type UpgradeId =
   | 'dashCooldown'
   | 'moveSpeed'
   | 'overdriveCharge'
+  | 'sentinelBastion'
+  | 'reaperCore'
+  | 'prismLens'
   | 'multiShot'
   | 'piercing'
   | 'hull2'
   | 'overdrivePlus'
   | 'dashTrail'
   | 'emergencyRepair'
-  | 'sparkMagnet';
+  | 'sparkMagnet'
+  | 'dreadnoughtSalvo'
+  | 'hydraFangs'
+  | 'eclipseSingularity';
 
 export interface UpgradeDef {
   id: UpgradeId;
   tier: UpgradeTier;
   maxLevel: number;
   isRepair?: boolean;
+  exclusiveBoss?: BossKind;
 }
 
 export const UPGRADE_CATALOG: readonly UpgradeDef[] = [
@@ -57,6 +175,10 @@ export const UPGRADE_CATALOG: readonly UpgradeDef[] = [
   { id: 'dashCooldown', tier: 'common', maxLevel: 3 },
   { id: 'moveSpeed', tier: 'common', maxLevel: 3 },
   { id: 'overdriveCharge', tier: 'common', maxLevel: 3 },
+  // Exclusive Mini Boss rewards (max 1 per run, unlocked after defeating that boss)
+  { id: 'sentinelBastion', tier: 'common', maxLevel: 1, isRepair: true, exclusiveBoss: 'SENTINEL' },
+  { id: 'reaperCore', tier: 'common', maxLevel: 1, exclusiveBoss: 'REAPER' },
+  { id: 'prismLens', tier: 'common', maxLevel: 1, exclusiveBoss: 'PRISM_MOTHER' },
   // Superior upgrades (Boss)
   { id: 'multiShot', tier: 'superior', maxLevel: 2 },
   { id: 'piercing', tier: 'superior', maxLevel: 2 },
@@ -65,6 +187,10 @@ export const UPGRADE_CATALOG: readonly UpgradeDef[] = [
   { id: 'dashTrail', tier: 'superior', maxLevel: 2 },
   { id: 'emergencyRepair', tier: 'superior', maxLevel: 1, isRepair: true },
   { id: 'sparkMagnet', tier: 'superior', maxLevel: 2 },
+  // Exclusive Boss rewards (max 1 per run, unlocked after defeating that boss)
+  { id: 'dreadnoughtSalvo', tier: 'superior', maxLevel: 1, exclusiveBoss: 'DREADNOUGHT' },
+  { id: 'hydraFangs', tier: 'superior', maxLevel: 1, exclusiveBoss: 'HYDRA' },
+  { id: 'eclipseSingularity', tier: 'superior', maxLevel: 1, exclusiveBoss: 'ECLIPSE' },
 ] as const;
 
 export const UPGRADE_DEFS_BY_ID: Record<UpgradeId, UpgradeDef> = {
@@ -74,13 +200,19 @@ export const UPGRADE_DEFS_BY_ID: Record<UpgradeId, UpgradeDef> = {
   dashCooldown: UPGRADE_CATALOG[3],
   moveSpeed: UPGRADE_CATALOG[4],
   overdriveCharge: UPGRADE_CATALOG[5],
-  multiShot: UPGRADE_CATALOG[6],
-  piercing: UPGRADE_CATALOG[7],
-  hull2: UPGRADE_CATALOG[8],
-  overdrivePlus: UPGRADE_CATALOG[9],
-  dashTrail: UPGRADE_CATALOG[10],
-  emergencyRepair: UPGRADE_CATALOG[11],
-  sparkMagnet: UPGRADE_CATALOG[12],
+  sentinelBastion: UPGRADE_CATALOG[6],
+  reaperCore: UPGRADE_CATALOG[7],
+  prismLens: UPGRADE_CATALOG[8],
+  multiShot: UPGRADE_CATALOG[9],
+  piercing: UPGRADE_CATALOG[10],
+  hull2: UPGRADE_CATALOG[11],
+  overdrivePlus: UPGRADE_CATALOG[12],
+  dashTrail: UPGRADE_CATALOG[13],
+  emergencyRepair: UPGRADE_CATALOG[14],
+  sparkMagnet: UPGRADE_CATALOG[15],
+  dreadnoughtSalvo: UPGRADE_CATALOG[16],
+  hydraFangs: UPGRADE_CATALOG[17],
+  eclipseSingularity: UPGRADE_CATALOG[18],
 };
 
 export interface HudSnapshot {
@@ -109,9 +241,14 @@ export interface HudSnapshot {
   bossHpRatio: number; // 0..1 quantized in 0.02 steps
   bossPhase: number; // 1..3
   upgradeTier: UpgradeTier | null;
-  upgradeChoices: readonly UpgradeId[];
+  upgradeChoices: readonly UpgradeChoice[];
+  upgradeRerolls: number;
+  upgradeRerollSeq: number;
   upgrades: Readonly<Record<string, number>>;
   upgradesVersion: number;
+  shipId: ShipId;
+  bastilhaShieldActive: boolean;
+  countdown: number; // integer 5..0
 }
 
 export interface Enemy {
@@ -136,6 +273,10 @@ export interface Enemy {
   bossKind?: BossKind;
   patternIndex?: number;
   dashHitCooldown?: number;
+  bossContactCooldown?: number;
+  bossSubStep?: number;
+  bossTimer?: number;
+  bossAngle2?: number;
 }
 
 export interface Bullet {
@@ -151,6 +292,9 @@ export interface Bullet {
   pierceLeft: number;
   lastHitEnemyId: number;
   prevHitEnemyId: number;
+  sourceType?: EnemyType;
+  isSideShot?: boolean;
+  grazed?: boolean;
 }
 
 export interface Spark {

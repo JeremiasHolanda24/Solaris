@@ -33,6 +33,39 @@ export const LORE_ENTRIES: LoreEntry[] = [
     imageSrc: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
   },
   {
+    id: 'ship-vespa',
+    category: 'mission',
+    title: { pt: 'Vespa', en: 'Vespa' },
+    classification: { pt: 'Interceptadora Leve · Hangar', en: 'Light Interceptor · Hangar' },
+    summary: {
+      pt: 'Chassi ultraleve que sacrifica casco por velocidade e cadência, convertendo raspões em energia de Sobrecarga.',
+      en: 'Ultralight frame trading hull for speed and fire rate, turning near-misses into extra Overdrive charge.',
+    },
+    imageSrc: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
+  },
+  {
+    id: 'ship-bastilha',
+    category: 'mission',
+    title: { pt: 'Bastilha', en: 'Bastilha' },
+    classification: { pt: 'Couraçada Orbital · Hangar', en: 'Orbital Dreadnought · Hangar' },
+    summary: {
+      pt: 'Blindagem reforçada que absorve um impacto de contato por onda ao custo de manobrabilidade.',
+      en: 'Reinforced plating that absorbs one contact hit per wave in exchange for lower agility.',
+    },
+    imageSrc: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
+  },
+  {
+    id: 'ship-prisma',
+    category: 'mission',
+    title: { pt: 'Prisma', en: 'Prisma' },
+    classification: { pt: 'Artilharia Refratária · Hangar', en: 'Refractor Gunship · Hangar' },
+    summary: {
+      pt: 'Dispara um leque triplo estreito cujos projéteis laterais rendem pontuação bônus em cada abate.',
+      en: 'Fires a narrow triple fan whose angled side bolts grant bonus points on every kill.',
+    },
+    imageSrc: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
+  },
+  {
     id: 'astrolabe-belt',
     category: 'mission',
     title: {
@@ -185,7 +218,139 @@ export const LORE_ENTRIES: LoreEntry[] = [
     },
     imageSrc: '/src/assets/images/solaris_enemy_prism_1797594193391.jpg',
   },
+  {
+    id: 'boss-sentinel',
+    category: 'sentinels',
+    title: {
+      pt: 'Sentinela',
+      en: 'Sentinel',
+    },
+    classification: {
+      pt: 'Mini-Chefe · Guardião de Latão',
+      en: 'Mini Boss · Brass Warden',
+    },
+    summary: {
+      pt: 'Escudo de proa reforçado e canhões duplos calibrados para varreduras em leque. Protege os anéis externos do Astrolábio com disparos de alto calibre.',
+      en: 'Reinforced prow shield and twin cannons tuned for wide fan volleys. Guards the outer Astrolabe rings with heavy caliber blasts.',
+    },
+    imageSrc: '/src/assets/images/solaris_enemy_bastion_1795181300327.jpg',
+  },
+  {
+    id: 'boss-reaper',
+    category: 'sentinels',
+    title: {
+      pt: 'Ceifador',
+      en: 'Reaper',
+    },
+    classification: {
+      pt: 'Mini-Chefe · Interceptador em Foice',
+      en: 'Mini Boss · Scythe Interceptor',
+    },
+    summary: {
+      pt: 'Estrutura leve e lâminas turquesa projetadas para sequências de três investidas em linha. Deixa um rastro de estilhaços lentos que fecham a fuga.',
+      en: 'Lightweight turquoise scythe-frame engineered for triple chained dashes. Leaves slow energy embers across its wake to cut off escape.',
+    },
+    imageSrc: '/src/assets/images/solaris_enemy_striker_1795181300757.jpg',
+  },
+  {
+    id: 'boss-prism-mother',
+    category: 'sentinels',
+    title: {
+      pt: 'Prisma-Mãe',
+      en: 'Prism Mother',
+    },
+    classification: {
+      pt: 'Mini-Chefe · Matriz Cristalina',
+      en: 'Mini Boss · Crystal Matrix',
+    },
+    summary: {
+      pt: 'Paira no centro do setor disparando uma cruz de energia em rotação contínua. Ao perder metade do casco, desperta dois Prismas auxiliares.',
+      en: 'Hovers at sector center sweeping a rotating four-way cross. At half hull integrity, it awakens two escort Prisms.',
+    },
+    imageSrc: '/src/assets/images/solaris_enemy_prism_1797594193391.jpg',
+  },
+  {
+    id: 'boss-dreadnought',
+    category: 'sentinels',
+    title: {
+      pt: 'Dreadnought',
+      en: 'Dreadnought',
+    },
+    classification: {
+      pt: 'Chefe · Nave-Capitânia Coral',
+      en: 'Boss · Coral Flagship',
+    },
+    summary: {
+      pt: 'Colosso de três fases armado com baterias em leque, anéis de doze projéteis e propulsores de investida brutal.',
+      en: 'Three-phase colossus armed with fan batteries, twelve-shot radial rings, and brutal overdrive lunges.',
+    },
+    imageSrc: '/src/assets/images/solaris_enemy_aegis_1797594193680.jpg',
+  },
+  {
+    id: 'boss-hydra',
+    category: 'sentinels',
+    title: {
+      pt: 'Hidra',
+      en: 'Hydra',
+    },
+    classification: {
+      pt: 'Chefe · Tricéfalo Orbital',
+      en: 'Boss · Orbital Tri-Core',
+    },
+    summary: {
+      pt: 'Três módulos de artilharia orbitam seu núcleo violeta; a cada fase uma cabeça assume o fogo e convoca Espectros para cercar a Solaris.',
+      en: 'Three artillery heads orbit its violet core; each phase wakes another head and summons Wraiths to flank Solaris.',
+    },
+    imageSrc: '/src/assets/images/solaris_enemy_wraith_1797594193326.jpg',
+  },
+  {
+    id: 'boss-eclipse',
+    category: 'sentinels',
+    title: {
+      pt: 'Eclipse',
+      en: 'Eclipse',
+    },
+    classification: {
+      pt: 'Chefe · Singularidade Solar',
+      en: 'Boss · Solar Singularity',
+    },
+    summary: {
+      pt: 'Disco sombrio com coroa dourada que gera atração gravitacional leve, lasers varredores telegrafados e chuva orbital na fase final.',
+      en: 'Obsidian disc with a golden corona that pulls ships inward, sweeps telegraphed beams, and rains slow plasma in its final phase.',
+    },
+    imageSrc: '/src/assets/images/solaris_title_backdrop_1795179612479.jpg',
+  },
 ];
+
+export const BOSS_TAGLINES: Record<
+  'SENTINEL' | 'REAPER' | 'PRISM_MOTHER' | 'DREADNOUGHT' | 'HYDRA' | 'ECLIPSE',
+  LocalizedText
+> = {
+  SENTINEL: {
+    pt: 'Guardião dos anéis externos',
+    en: 'Warden of the outer rings',
+  },
+  REAPER: {
+    pt: 'Três investidas, nenhuma trégua',
+    en: 'Three strikes, no respite',
+  },
+  PRISM_MOTHER: {
+    pt: 'A luz se parte em lâminas',
+    en: 'Light splits into blades',
+  },
+  DREADNOUGHT: {
+    pt: 'Aço coral em fúria orbital',
+    en: 'Coral iron in orbital fury',
+  },
+  HYDRA: {
+    pt: 'Três cabeças guardam o vazio',
+    en: 'Three heads guard the void',
+  },
+  ECLIPSE: {
+    pt: 'Nem a luz escapa ao centro',
+    en: 'Not even light escapes the core',
+  },
+};
 
 export function getLoreText(text: LocalizedText, lang: Lang): string {
   return text[lang] ?? text.pt;
