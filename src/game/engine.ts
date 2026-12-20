@@ -2,13 +2,17 @@ import playerFrontSpriteUrl from '../assets/images/solaris_cockpit_closeup.png';
 import { translate, type Lang } from '../i18n';
 import { GameAudio } from './audio';
 import {
+  BENCHMARK_BOSS_TO_CODE,
   BENCHMARK_COMMON_END_SEC,
   BENCHMARK_DIAGNOSTIC_SCENES,
   BENCHMARK_DIAGNOSTIC_SCENE_SEC,
   BENCHMARK_ISOLATION_SCENES,
   BENCHMARK_ISOLATION_SCENE_SEC,
+  BENCHMARK_MAINBOSS_SEQUENCE,
   BENCHMARK_MINIBOSS_END_SEC,
+  BENCHMARK_MINIBOSS_SEQUENCE,
   BENCHMARK_SEED,
+  BENCHMARK_SHIP_SEQUENCE,
   BENCHMARK_TOTAL_SEC,
   BENCHMARK_WARMUP_SEC,
   BenchmarkPassResult,
@@ -43,17 +47,22 @@ import {
   writeSaveNow,
 } from './save';
 import {
+  DEFAULT_SHIELD_COLOR_ID,
   DEFAULT_SHIP_ID,
   DEFAULT_SKIN_ID,
+  DEFAULT_THRUSTER_COLOR_ID,
   HangarData,
   MAX_SKIN_CACHE_PAIRS,
   SHIP_DEFS,
   SKIN_DEFS,
   SKIN_IDS,
   SpritePairCanvas,
+  THRUSTER_COLOR_DEFS,
   buildShipSkinSpritePair,
   computePrismaVolley,
   evaluateHangarUnlocks,
+  isValidShieldColorId,
+  isValidThrusterColorId,
   loadHangarData,
   saveHangarData,
 } from './hangar';
@@ -70,8 +79,10 @@ import {
   BossKind,
   Bullet,
   HangarUnlockToast,
+  ShieldColorId,
   ShipId,
   SkinId,
+  ThrusterColorId,
   DEFAULT_GRAPHICS_SETTINGS,
   DEFAULT_KEYBOARD_CONTROL_SETTINGS,
   DEFAULT_MOBILE_CONTROL_SETTINGS,
@@ -125,6 +136,24 @@ const BULLET_POOL_SIZE = 160;
 const SPARK_POOL_SIZE = 96;
 const FLOATING_TEXT_POOL_SIZE = 48;
 const DASH_TRAIL_POOL_SIZE = 28;
+const GRAZE_BASE_BONUS = 1.0; // Base overdrive % per grazed bullet for all ships
+const GRAZE_COMBO_COOLDOWN = 0.25; // Min seconds between +1 combo from graze
+const GRAZE_GLOW_POOL_SIZE = 8;
+const BOSS_SLOWMO_SCALE = 0.35;
+const BOSS_SLOWMO_HOLD_SEC = 0.9;
+const BOSS_SLOWMO_RECOVER_SEC = 0.5;
+const MINIBOSS_SLOWMO_SCALE = 0.6;
+const MINIBOSS_SLOWMO_HOLD_SEC = 0.4;
+const MINIBOSS_SLOWMO_RECOVER_SEC = 0.35;
+const LOW_QUALITY_SLOWMO_SCALE = 0.5;
+const LOW_QUALITY_SLOWMO_HOLD_SEC = 0.5;
+const LOW_QUALITY_SLOWMO_RECOVER_SEC = 0.35;
+const CHAIN_EXPLOSION_RADIUS = 70;
+const CHAIN_EXPLOSION_DELAY = 0.08;
+const CHAIN_MAX_LINKS = 3;
+const CHAIN_MAX_ACTIVE = 6;
+const CHAIN_QUEUE_CAPACITY = 32;
+const CHAIN_DAMAGE_MULT = 0.5; // 50% of base damage (1.0)
 const DECOMPRESSION_RUPTURE_TIMES = [0.32, 0.66, 0.94] as const;
 
 // Tunable Boss & Mini Boss parameters
@@ -471,6 +500,8 @@ export class SolarisEngine {
   private benchmarkPassIndex = 0;
   private benchmarkElapsedSec = 0;
   private benchmarkPhaseStage: 0 | 1 | 2 | 3 = 0;
+  private benchmarkSubStage = -1;
+  private benchmarkActiveBossKind: BossKind | null = null;
   private benchmarkLastProgressEmitMs = 0;
   private benchmarkDashTimer = 3.2;
   private benchmarkEscortTimer = 0;
@@ -600,6 +631,11 @@ export class SolarisEngine {
 
   // Juice
   private hitstopTimer = 0;
+  private timeScale = 1;
+  private slowMoStartScale = 1;
+  private slowMoHoldTimer = 0;
+  private slowMoRecoverTimer = 0;
+  private slowMoRecoverDuration = BOSS_SLOWMO_RECOVER_SEC;
   private shakeIntensity = 0;
   private shakePhase = 0;
   private phaseShakeTimer = 0;
@@ -614,6 +650,8 @@ export class SolarisEngine {
   private ambientTime = 0;
   private sceneryAnimTime = 0;
   private sceneryHalfToggle = false;
+  private titleMenuFrameRendered = false;
+  private titleMenuMusicRequested = false;
 
   // Boss death staging & run-only upgrades (zero per-frame allocations)
   private bossDeathTimer = 0;
@@ -652,6 +690,21 @@ export class SolarisEngine {
   private runDamageTaken = 0;
   private runSparksCollected = 0;
   private runDashesUsed = 0;
+  private runGrazes = 0;
+  private grazeComboCooldown = 0;
+  private readonly grazeGlows: Array<{ active: boolean; x: number; y: number; life: number; maxLife: number }> = [];
+  private grazeGlowCursor = 0;
+  private readonly chainQueue: Array<{
+    active: boolean;
+    x: number;
+    y: number;
+    delay: number;
+    depth: number;
+    slot: number;
+    color: string;
+  }> = [];
+  private readonly chainSlotPending: number[] = [];
+  private readonly chainKillIds: number[] = [];
   private runShotsFired = 0;
   private runShotsHit = 0;
   private runUpgradeRarityCounts: UpgradeRarityCounts = { common: 0, rare: 0, legendary: 0 };
@@ -667,6 +720,7 @@ export class SolarisEngine {
   private hangarData: HangarData;
   private activeShipId: ShipId = DEFAULT_SHIP_ID;
   private activeSkinId: SkinId = DEFAULT_SKIN_ID;
+  private activeThrusterColor: ThrusterColorId = DEFAULT_THRUSTER_COLOR_ID;
   private bastilhaWaveShieldReady = false;
   private onHangarUnlock?: (item: HangarUnlockToast) => void;
   private skinSpriteCache = new Map<string, SpritePairCanvas>();
@@ -825,6 +879,8 @@ export class SolarisEngine {
   private particles: Particle[] = [];
   private particleCursor = 0;
   private readonly particleScratchIndices: number[] = [];
+  private readonly offscreenSelectedEnemies: Enemy[] = [];
+  private readonly offscreenSelectedScores: number[] = [];
   private shockwaves: Shockwave[] = [];
   private shockwaveCursor = 0;
   private readonly dashTrailPool: Array<{
@@ -1060,6 +1116,7 @@ export class SolarisEngine {
     this.hangarData = loadHangarData();
     this.activeShipId = this.hangarData.selectedShip;
     this.activeSkinId = this.hangarData.selectedSkin;
+    this.activeThrusterColor = this.hangarData.thrusterColor ?? DEFAULT_THRUSTER_COLOR_ID;
 
     for (let i = 0; i < COMMON_SCORE_BASES.length; i++) {
       const base = COMMON_SCORE_BASES[i];
@@ -1159,6 +1216,29 @@ export class SolarisEngine {
         color: PALETTE.brass,
         drag: 0.94,
       });
+    }
+    for (let i = 0; i < GRAZE_GLOW_POOL_SIZE; i++) {
+      this.grazeGlows.push({
+        active: false,
+        x: 0,
+        y: 0,
+        life: 0,
+        maxLife: 0.22,
+      });
+    }
+    for (let i = 0; i < CHAIN_QUEUE_CAPACITY; i++) {
+      this.chainQueue.push({
+        active: false,
+        x: 0,
+        y: 0,
+        delay: 0,
+        depth: 0,
+        slot: -1,
+        color: PALETTE.brass,
+      });
+    }
+    for (let i = 0; i < CHAIN_MAX_ACTIVE; i++) {
+      this.chainSlotPending.push(0);
     }
     for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
       this.shockwaves.push({
@@ -1409,7 +1489,8 @@ export class SolarisEngine {
   }
 
   private getOrBuildActiveShipSpritePair(): SpritePairCanvas | undefined {
-    const shipId = this.isAutomatedTest() ? DEFAULT_SHIP_ID : this.activeShipId;
+    const shipId =
+      this.isAutomatedTest() && !this.benchmarkActive ? DEFAULT_SHIP_ID : this.activeShipId;
     const skinId = this.isAutomatedTest() ? DEFAULT_SKIN_ID : this.activeSkinId;
     if (shipId === DEFAULT_SHIP_ID && skinId === DEFAULT_SKIN_ID) {
       return this.sprites.PLAYER;
@@ -1506,6 +1587,8 @@ export class SolarisEngine {
       v: this.hangarData.v,
       selectedShip: this.hangarData.selectedShip,
       selectedSkin: this.hangarData.selectedSkin,
+      shieldColor: this.hangarData.shieldColor ?? DEFAULT_SHIELD_COLOR_ID,
+      thrusterColor: this.hangarData.thrusterColor ?? DEFAULT_THRUSTER_COLOR_ID,
       unlockedShips: [...this.hangarData.unlockedShips],
       unlockedSkins: [...this.hangarData.unlockedSkins],
       bestWaveByShip: { ...this.hangarData.bestWaveByShip },
@@ -1536,6 +1619,27 @@ export class SolarisEngine {
     this.scheduleSkinWarmQueue();
     this.emitHud();
     return true;
+  }
+
+  public equipShieldColor(colorId: ShieldColorId): boolean {
+    if (this.isAutomatedTest()) return false;
+    if (!isValidShieldColorId(colorId)) return false;
+    this.hangarData = { ...this.hangarData, shieldColor: colorId };
+    saveHangarData(this.hangarData);
+    return true;
+  }
+
+  public equipThrusterColor(colorId: ThrusterColorId): boolean {
+    if (this.isAutomatedTest()) return false;
+    if (!isValidThrusterColorId(colorId)) return false;
+    this.hangarData = { ...this.hangarData, thrusterColor: colorId };
+    this.activeThrusterColor = colorId;
+    saveHangarData(this.hangarData);
+    return true;
+  }
+
+  private getActiveThrusterColor(): ThrusterColorId {
+    return this.isAutomatedTest() ? DEFAULT_THRUSTER_COLOR_ID : this.activeThrusterColor;
   }
 
   public getShipPreviewCanvas(shipId: ShipId, skinId: SkinId): HTMLCanvasElement | null {
@@ -1888,6 +1992,9 @@ export class SolarisEngine {
                   : this.benchmarkElapsedSec < BENCHMARK_MINIBOSS_END_SEC
                     ? 1
                     : 2;
+              const benchBossCode = this.benchmarkActiveBossKind
+                ? BENCHMARK_BOSS_TO_CODE[this.benchmarkActiveBossKind]
+                : 0;
               this.benchmarkRecorder.recordFrame(
                 benchDeltaMs,
                 updMs,
@@ -1897,7 +2004,8 @@ export class SolarisEngine {
                 this.bullets.length,
                 this.enemies.length,
                 this.activeParticleCount,
-                this.sparks.length
+                this.sparks.length,
+                benchBossCode
               );
             }
 
@@ -1922,6 +2030,8 @@ export class SolarisEngine {
                 totalSec: BENCHMARK_TOTAL_SEC,
                 inWarmup: this.benchmarkElapsedSec < BENCHMARK_WARMUP_SEC,
                 phase: phaseId,
+                shipId: this.activeShipId,
+                bossKind: this.benchmarkActiveBossKind,
               });
             }
 
@@ -2127,6 +2237,7 @@ export class SolarisEngine {
               this.autoUpgradeLocked = true;
               this.effectiveQuality = this.effectiveQuality === 'high' ? 'medium' : 'low';
               this.profFrameMarkers |= MARKER_QUALITY;
+              this.pruneCachesForQuality(false);
               this.resize();
               this.onEffectiveQualityChange?.(this.effectiveQuality, true);
               this.resetAutoQualityWindow(now, 1000);
@@ -2138,6 +2249,7 @@ export class SolarisEngine {
                 this.autoUpgradeLocked = true;
                 this.effectiveQuality = this.effectiveQuality === 'high' ? 'medium' : 'low';
                 this.profFrameMarkers |= MARKER_QUALITY;
+                this.pruneCachesForQuality(false);
                 this.resize();
                 this.onEffectiveQualityChange?.(this.effectiveQuality, true);
                 this.resetAutoQualityWindow(now, 1000);
@@ -2229,6 +2341,7 @@ export class SolarisEngine {
     if (this.isolationActive) {
       this.cleanupIsolationState();
     }
+    this.audio.stopMusic(0.2, true);
     this.audio.unlock();
     this.audio.warmUp(true);
     this.audio.stopCutsceneAudio();
@@ -2271,6 +2384,7 @@ export class SolarisEngine {
     if (this.diagnosticActive) {
       this.cleanupDiagnosticState();
     }
+    this.audio.stopMusic(0.2, true);
     this.audio.unlock();
     this.audio.warmUp(true);
     this.audio.stopCutsceneAudio();
@@ -2319,6 +2433,7 @@ export class SolarisEngine {
     if (this.diagnosticActive) {
       this.cleanupDiagnosticState();
     }
+    this.audio.stopMusic(0.2, true);
     this.audio.unlock();
     this.audio.warmUp(true);
     this.audio.stopCutsceneAudio();
@@ -2389,6 +2504,7 @@ export class SolarisEngine {
     this.kills = 0;
     this.arenaZoom = 1;
     this.hitstopTimer = 0;
+    this.resetTimeScale();
     this.shakeIntensity = 0;
     this.phaseShakeTimer = 0;
     this.damageFlashTimer = 0;
@@ -2425,11 +2541,14 @@ export class SolarisEngine {
     for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) this.shockwaves[i].active = false;
 
     this.generateCombatScenery();
+    this.pruneCachesForQuality(true);
     this.warmActiveQualityCaches();
 
     this.state = 'PLAYING';
     this.benchmarkElapsedSec = 0;
     this.benchmarkPhaseStage = 0;
+    this.benchmarkSubStage = -1;
+    this.benchmarkActiveBossKind = null;
     this.benchmarkPendingFinish = false;
     this.benchmarkDashTimer = 3.2;
     this.benchmarkEscortTimer = 0;
@@ -2451,6 +2570,8 @@ export class SolarisEngine {
       totalSec: BENCHMARK_TOTAL_SEC,
       inWarmup: true,
       phase: 'warmup',
+      shipId: this.activeShipId,
+      bossKind: null,
     });
   }
 
@@ -2504,6 +2625,7 @@ export class SolarisEngine {
     this.benchmarkResults = [];
     this.activeShipId = this.hangarData.selectedShip;
     this.activeSkinId = this.hangarData.selectedSkin;
+    this.pruneCachesForQuality(true);
   }
 
   private startIsolationScene(sceneIdx: number): void {
@@ -2525,6 +2647,7 @@ export class SolarisEngine {
     this.kills = 0;
     this.arenaZoom = this.getTargetArenaZoom();
     this.hitstopTimer = 0;
+    this.resetTimeScale();
     this.shakeIntensity = 0;
     this.phaseShakeTimer = 0;
     this.damageFlashTimer = 0;
@@ -2836,6 +2959,7 @@ export class SolarisEngine {
     this.kills = 0;
     this.arenaZoom = this.getTargetArenaZoom();
     this.hitstopTimer = 0;
+    this.resetTimeScale();
     this.shakeIntensity = 0;
     this.phaseShakeTimer = 0;
     this.damageFlashTimer = 0;
@@ -3019,6 +3143,28 @@ export class SolarisEngine {
     return 'SPLITTER';
   }
 
+  private switchBenchmarkShip(shipId: ShipId): void {
+    if (this.activeShipId === shipId) return;
+    this.activeShipId = shipId;
+    this.applyShipBaseStats();
+    this.player.hp = this.player.maxHp;
+    this.hudDirty = true;
+  }
+
+  private clearArenaForBenchmarkBoss(): void {
+    this.bossDeathTimer = 0;
+    this.pendingBossClear = false;
+    this.waveSpawnQueue.length = 0;
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      this.releaseEnemyAt(i);
+    }
+    for (let i = this.bullets.length - 1; i >= 0; i--) {
+      if (!this.bullets[i].fromPlayer) {
+        this.releaseBulletAt(i);
+      }
+    }
+  }
+
   private updateBenchmarkDirector(dt: number): void {
     if (!this.benchmarkActive) return;
     this.benchmarkElapsedSec += dt;
@@ -3026,14 +3172,28 @@ export class SolarisEngine {
 
     if (t >= BENCHMARK_WARMUP_SEC && this.benchmarkPhaseStage === 0) {
       this.benchmarkPhaseStage = 1;
+      this.benchmarkSubStage = -1;
+      this.benchmarkActiveBossKind = null;
       if (this.benchmarkRecorder) {
         this.benchmarkRecorder.heapStartBytes = readJsHeapUsedBytes();
       }
     }
 
     if (t < BENCHMARK_COMMON_END_SEC) {
-      // Phase 0/1 (0-30s): Dense Wave 8 common combat saturating pool near max capacity
+      // Phase 0/1 (0-30s): Dense Wave 8 common combat cycling all 4 ships (SOLARIS/VESPA/BASTILHA/PRISMA)
       this.wave = 8;
+      this.benchmarkActiveBossKind = null;
+      if (t >= BENCHMARK_WARMUP_SEC) {
+        const commonSpan = BENCHMARK_COMMON_END_SEC - BENCHMARK_WARMUP_SEC;
+        const shipIdx = Math.min(
+          BENCHMARK_SHIP_SEQUENCE.length - 1,
+          Math.floor(((t - BENCHMARK_WARMUP_SEC) / commonSpan) * BENCHMARK_SHIP_SEQUENCE.length)
+        );
+        if (shipIdx !== this.benchmarkSubStage) {
+          this.benchmarkSubStage = shipIdx;
+          this.switchBenchmarkShip(BENCHMARK_SHIP_SEQUENCE[shipIdx]);
+        }
+      }
       const targetPoolLoad = ENEMY_POOL_SIZE - 10; // 54/64 active+queued, leaving headroom for Splitter MINI_SCOUTs
       if (this.enemies.length + this.waveSpawnQueue.length < targetPoolLoad) {
         const deficit = targetPoolLoad - (this.enemies.length + this.waveSpawnQueue.length);
@@ -3045,26 +3205,27 @@ export class SolarisEngine {
         this.spawnTimer = 0.04;
       }
     } else if (t < BENCHMARK_MINIBOSS_END_SEC) {
-      // Phase 2 (30-50s): Wave 5 Mini-Boss + escorts
-      if (this.benchmarkPhaseStage < 2) {
+      // Phase 2 (30-50s): Cycle all 3 Mini-Bosses (SENTINEL, REAPER, PRISM_MOTHER) + escorts
+      const miniSpan = BENCHMARK_MINIBOSS_END_SEC - BENCHMARK_COMMON_END_SEC;
+      const miniElapsed = t - BENCHMARK_COMMON_END_SEC;
+      const miniIdx = Math.min(
+        BENCHMARK_MINIBOSS_SEQUENCE.length - 1,
+        Math.floor((miniElapsed / miniSpan) * BENCHMARK_MINIBOSS_SEQUENCE.length)
+      );
+      const spec = BENCHMARK_MINIBOSS_SEQUENCE[miniIdx];
+
+      if (this.benchmarkPhaseStage < 2 || this.benchmarkSubStage !== miniIdx) {
         this.benchmarkPhaseStage = 2;
-        this.bossDeathTimer = 0;
-        this.pendingBossClear = false;
-        this.waveSpawnQueue.length = 0;
-        for (let i = this.enemies.length - 1; i >= 0; i--) {
-          this.releaseEnemyAt(i);
-        }
-        for (let i = this.bullets.length - 1; i >= 0; i--) {
-          if (!this.bullets[i].fromPlayer) {
-            this.releaseBulletAt(i);
-          }
-        }
-        this.prepareWave(5);
+        this.benchmarkSubStage = miniIdx;
+        this.benchmarkActiveBossKind = spec.kind;
+        this.clearArenaForBenchmarkBoss();
+        this.switchBenchmarkShip(spec.shipId);
+        this.prepareWave(spec.wave);
         if (this.waveSpawnQueue[0] === 'MINI_BOSS') {
           this.waveSpawnQueue.shift();
           this.spawnEnemy('MINI_BOSS');
         }
-        this.benchmarkEscortTimer = 3.0;
+        this.benchmarkEscortTimer = 2.6;
       }
 
       if (this.bossDeathTimer <= 0 && !this.pendingBossClear) {
@@ -3075,13 +3236,13 @@ export class SolarisEngine {
             break;
           }
         }
-        if (!hasMiniBoss && t < BENCHMARK_MINIBOSS_END_SEC - 1.5) {
-          this.wave = 5;
+        if (!hasMiniBoss && t < BENCHMARK_MINIBOSS_END_SEC - 1.2) {
+          this.wave = spec.wave;
           this.spawnEnemy('MINI_BOSS');
         }
         this.benchmarkEscortTimer -= dt;
         if (this.benchmarkEscortTimer <= 0) {
-          this.benchmarkEscortTimer = 3.2;
+          this.benchmarkEscortTimer = 3.0;
           if (this.enemies.length < 7 && this.waveSpawnQueue.length < 3) {
             for (let i = 0; i < 3; i++) {
               this.waveSpawnQueue.push(this.rand() < 0.54 ? 'SCOUT' : 'STRIKER');
@@ -3090,30 +3251,32 @@ export class SolarisEngine {
         }
       }
     } else {
-      // Phase 3 (50-75s): Wave 10 Boss forced cleanly across phases 1 -> 2 -> 3
-      if (this.benchmarkPhaseStage < 3) {
+      // Phase 3 (50-75s): Cycle all 3 Main Bosses (DREADNOUGHT, HYDRA, ECLIPSE) across phases 1 -> 2 -> 3
+      const bossSpan = BENCHMARK_TOTAL_SEC - BENCHMARK_MINIBOSS_END_SEC;
+      const bossElapsedTotal = Math.max(0, t - BENCHMARK_MINIBOSS_END_SEC);
+      const sliceDur = bossSpan / BENCHMARK_MAINBOSS_SEQUENCE.length;
+      const bossIdx = Math.min(
+        BENCHMARK_MAINBOSS_SEQUENCE.length - 1,
+        Math.floor(bossElapsedTotal / sliceDur)
+      );
+      const spec = BENCHMARK_MAINBOSS_SEQUENCE[bossIdx];
+
+      if (this.benchmarkPhaseStage < 3 || this.benchmarkSubStage !== bossIdx) {
         this.benchmarkPhaseStage = 3;
-        this.bossDeathTimer = 0;
-        this.pendingBossClear = false;
-        this.waveSpawnQueue.length = 0;
-        for (let i = this.enemies.length - 1; i >= 0; i--) {
-          this.releaseEnemyAt(i);
-        }
-        for (let i = this.bullets.length - 1; i >= 0; i--) {
-          if (!this.bullets[i].fromPlayer) {
-            this.releaseBulletAt(i);
-          }
-        }
-        this.prepareWave(10);
+        this.benchmarkSubStage = bossIdx;
+        this.benchmarkActiveBossKind = spec.kind;
+        this.clearArenaForBenchmarkBoss();
+        this.switchBenchmarkShip(spec.shipId);
+        this.prepareWave(spec.wave);
         if (this.waveSpawnQueue[0] === 'BOSS') {
           this.waveSpawnQueue.shift();
           this.spawnEnemy('BOSS');
         }
-        this.benchmarkEscortTimer = 3.0;
+        this.benchmarkEscortTimer = 2.6;
       }
 
-      const bossElapsed = t - BENCHMARK_MINIBOSS_END_SEC;
-      const forcedPhase = bossElapsed < 8.3 ? 1 : bossElapsed < 16.6 ? 2 : 3;
+      const sliceElapsed = bossElapsedTotal - bossIdx * sliceDur;
+      const forcedPhase = sliceElapsed < sliceDur * 0.33 ? 1 : sliceElapsed < sliceDur * 0.66 ? 2 : 3;
       let bossFound = false;
       for (let i = 0; i < this.enemies.length; i++) {
         const e = this.enemies[i];
@@ -3142,13 +3305,13 @@ export class SolarisEngine {
         }
       }
       if (!bossFound && this.bossDeathTimer <= 0) {
-        this.wave = 10;
+        this.wave = spec.wave;
         this.spawnEnemy('BOSS');
       }
 
       this.benchmarkEscortTimer -= dt;
       if (this.benchmarkEscortTimer <= 0) {
-        this.benchmarkEscortTimer = 3.4;
+        this.benchmarkEscortTimer = 3.2;
         if (this.enemies.length < 7 && this.waveSpawnQueue.length < 3) {
           for (let i = 0; i < 3; i++) {
             this.waveSpawnQueue.push(this.rand() < 0.5 ? 'SCOUT' : 'STRIKER');
@@ -3167,7 +3330,7 @@ export class SolarisEngine {
   }
 
   private getActiveShipId(): ShipId {
-    return this.isAutomatedTest() ? DEFAULT_SHIP_ID : this.activeShipId;
+    return this.isAutomatedTest() && !this.benchmarkActive ? DEFAULT_SHIP_ID : this.activeShipId;
   }
 
   private getActiveSkinId(): SkinId {
@@ -3209,8 +3372,14 @@ export class SolarisEngine {
     if (!this.isAutomatedTest()) {
       this.clearSavedGame();
     }
+    this.audio.setMusicPaused(false);
+    this.audio.setMusicUpgradeLow(false);
+    this.audio.stopMenuMusic(0.6, true);
     this.audio.unlock();
     this.audio.warmUp(true);
+    if (!this.isAutomatedTest()) {
+      this.audio.preloadMusic('battle');
+    }
     this.activeShipId = this.hangarData.selectedShip;
     this.activeSkinId = this.hangarData.selectedSkin;
     this.resetRunUpgrades();
@@ -3227,6 +3396,7 @@ export class SolarisEngine {
     this.resetRunStats();
     this.arenaZoom = 1;
     this.hitstopTimer = 0;
+    this.resetTimeScale();
     this.shakeIntensity = 0;
     this.phaseShakeTimer = 0;
     this.damageFlashTimer = 0;
@@ -3769,6 +3939,7 @@ export class SolarisEngine {
     if (this.state === 'PLAYING' || this.state === 'COUNTDOWN') {
       this.pausedFromState = this.state;
       this.state = 'PAUSED';
+      this.resetTimeScale();
       this.resetAutoQualityWindow(performance.now(), 2000);
       this.clearAllInputs();
       this.emitHud();
@@ -3799,7 +3970,145 @@ export class SolarisEngine {
     return this.lastRunSummary;
   }
 
+  private resetTimeScale(): void {
+    this.timeScale = 1;
+    this.slowMoStartScale = 1;
+    this.slowMoHoldTimer = 0;
+    this.slowMoRecoverTimer = 0;
+    this.slowMoRecoverDuration = BOSS_SLOWMO_RECOVER_SEC;
+  }
+
+  private triggerSlowMo(scale: number, holdSec: number, recoverSec: number): void {
+    if (this.isAutomatedTest()) return;
+    let targetScale = scale;
+    let targetHold = holdSec;
+    let targetRecover = recoverSec;
+    if (this.effectiveQuality === 'low') {
+      targetScale = Math.max(targetScale, LOW_QUALITY_SLOWMO_SCALE);
+      targetHold = Math.min(targetHold, LOW_QUALITY_SLOWMO_HOLD_SEC);
+      targetRecover = Math.min(targetRecover, LOW_QUALITY_SLOWMO_RECOVER_SEC);
+    }
+    this.timeScale = targetScale;
+    this.slowMoStartScale = targetScale;
+    this.slowMoHoldTimer = targetHold;
+    this.slowMoRecoverTimer = targetRecover;
+    this.slowMoRecoverDuration = Math.max(0.01, targetRecover);
+  }
+
+  private clearChainQueue(): void {
+    for (let i = 0; i < CHAIN_QUEUE_CAPACITY; i++) {
+      this.chainQueue[i].active = false;
+      this.chainQueue[i].slot = -1;
+    }
+    for (let i = 0; i < CHAIN_MAX_ACTIVE; i++) {
+      this.chainSlotPending[i] = 0;
+    }
+    this.chainKillIds.length = 0;
+  }
+
+  private enqueueChainExplosion(
+    x: number,
+    y: number,
+    color: string,
+    parentDepth: number,
+    parentSlot: number
+  ): void {
+    const nextDepth = parentDepth + 1;
+    if (nextDepth > CHAIN_MAX_LINKS) return;
+
+    let slot = parentSlot;
+    if (slot < 0) {
+      for (let s = 0; s < CHAIN_MAX_ACTIVE; s++) {
+        if (this.chainSlotPending[s] === 0) {
+          slot = s;
+          break;
+        }
+      }
+      if (slot < 0) return; // Max simultaneous chains reached
+    }
+
+    let entryIdx = -1;
+    for (let i = 0; i < CHAIN_QUEUE_CAPACITY; i++) {
+      if (!this.chainQueue[i].active) {
+        entryIdx = i;
+        break;
+      }
+    }
+    if (entryIdx < 0) return;
+
+    const entry = this.chainQueue[entryIdx];
+    entry.active = true;
+    entry.x = x;
+    entry.y = y;
+    entry.delay = CHAIN_EXPLOSION_DELAY;
+    entry.depth = nextDepth;
+    entry.slot = slot;
+    entry.color = color;
+    this.chainSlotPending[slot] += 1;
+  }
+
+  private updateChainExplosions(dt: number): void {
+    const r = CHAIN_EXPLOSION_RADIUS;
+    const dmg = 1 * CHAIN_DAMAGE_MULT;
+    const spawnExtraParticles = this.effectiveQuality !== 'low';
+    const burstCount = this.effectiveQuality === 'high' ? 6 : 4;
+
+    for (let i = 0; i < CHAIN_QUEUE_CAPACITY; i++) {
+      const entry = this.chainQueue[i];
+      if (!entry.active) continue;
+      entry.delay -= dt;
+      if (entry.delay > 0) continue;
+
+      const ex = entry.x;
+      const ey = entry.y;
+      const depth = entry.depth;
+      const slot = entry.slot;
+      const color = entry.color;
+
+      entry.active = false;
+      entry.slot = -1;
+      if (slot >= 0 && this.chainSlotPending[slot] > 0) {
+        this.chainSlotPending[slot] -= 1;
+      }
+
+      this.spawnShockwave(ex, ey, r, color, 2.2, 0.28, false);
+      if (spawnExtraParticles) {
+        this.spawnBurst(ex, ey, burstCount, color, 165, 2.4, true);
+      }
+
+      // Gather killed enemy IDs first so destroyEnemy never runs inside a mutating loop
+      this.chainKillIds.length = 0;
+      for (let j = 0; j < this.enemies.length; j++) {
+        const e = this.enemies[j];
+        if (!e || e.hp <= 0 || e.type === 'MINI_BOSS' || e.type === 'BOSS') continue;
+        const dx = e.x - ex;
+        const dy = e.y - ey;
+        const hitR = r + e.radius;
+        if (dx * dx + dy * dy <= hitR * hitR) {
+          e.hp -= dmg;
+          e.hitFlash = 0.12;
+          if (e.hp <= 0) {
+            this.chainKillIds.push(e.id);
+          }
+        }
+      }
+
+      for (let k = 0; k < this.chainKillIds.length; k++) {
+        const killId = this.chainKillIds[k];
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          if (this.enemies[j].id === killId) {
+            this.destroyEnemy(j, false, depth, slot, true);
+            break;
+          }
+        }
+      }
+      this.chainKillIds.length = 0;
+    }
+  }
+
   private resetRunStats(): void {
+    this.resetTimeScale();
+    this.clearChainQueue();
     this.runElapsedTime = 0;
     this.runMaxWave = 1;
     for (let i = 0; i < ENEMY_TYPE_COUNT; i++) {
@@ -3810,6 +4119,8 @@ export class SolarisEngine {
     this.runDamageTaken = 0;
     this.runSparksCollected = 0;
     this.runDashesUsed = 0;
+    this.runGrazes = 0;
+    this.grazeComboCooldown = 0;
     this.runShotsFired = 0;
     this.runShotsHit = 0;
     this.runUpgradeRarityCounts.common = 0;
@@ -3886,6 +4197,7 @@ export class SolarisEngine {
       damageTaken: this.runDamageTaken,
       sparksCollected: this.runSparksCollected,
       dashesUsed: this.runDashesUsed,
+      grazes: this.runGrazes,
       shotsFired: this.runShotsFired,
       shotsHit: this.runShotsHit,
       accuracyPct,
@@ -3953,12 +4265,15 @@ export class SolarisEngine {
       damageTaken: Math.max(0, this.runDamageTaken),
       sparksCollected: Math.max(0, this.runSparksCollected),
       dashesUsed: Math.max(0, this.runDashesUsed),
+      grazes: Math.max(0, this.runGrazes),
       shotsFired: Math.max(0, this.runShotsFired),
       shotsHit: Math.max(0, this.runShotsHit),
       rerollsUsed: Math.max(0, this.runRerollsUsed),
       upgradeRarityCounts: { ...this.runUpgradeRarityCounts },
       shipId: this.getActiveShipId(),
       skinId: this.getActiveSkinId(),
+      defeatedBossKinds: Array.from(this.defeatedBossKinds),
+      offeredExclusiveCards: Array.from(this.offeredExclusiveCards),
     };
 
     if (this.state === 'UPGRADE' && this.upgradeTier !== null && this.upgradeChoices.length > 0) {
@@ -4020,6 +4335,7 @@ export class SolarisEngine {
     this.bossDeathSubIndex = 0;
     this.pendingBossClear = false;
     this.hitstopTimer = 0;
+    this.resetTimeScale();
     this.shakeIntensity = 0;
     this.phaseShakeTimer = 0;
     this.damageFlashTimer = 0;
@@ -4040,6 +4356,18 @@ export class SolarisEngine {
     this.playerSubBlastIndex = 0;
 
     this.resetRunStats();
+    this.defeatedBossKinds.clear();
+    if (data.defeatedBossKinds) {
+      for (let i = 0; i < data.defeatedBossKinds.length; i++) {
+        this.defeatedBossKinds.add(data.defeatedBossKinds[i] as BossKind);
+      }
+    }
+    this.offeredExclusiveCards.clear();
+    if (data.offeredExclusiveCards) {
+      for (let i = 0; i < data.offeredExclusiveCards.length; i++) {
+        this.offeredExclusiveCards.add(data.offeredExclusiveCards[i] as UpgradeId);
+      }
+    }
     this.wave = data.wave;
     this.runMaxWave = data.wave;
     this.score = data.score;
@@ -4051,6 +4379,8 @@ export class SolarisEngine {
     this.runDamageTaken = data.damageTaken ?? 0;
     this.runSparksCollected = data.sparksCollected ?? 0;
     this.runDashesUsed = data.dashesUsed ?? 0;
+    this.runGrazes = data.grazes ?? 0;
+    this.grazeComboCooldown = 0;
     this.runShotsFired = data.shotsFired ?? 0;
     this.runShotsHit = data.shotsHit ?? 0;
     this.runRerollsUsed = data.rerollsUsed ?? 0;
@@ -4108,6 +4438,9 @@ export class SolarisEngine {
     this.generateCombatScenery();
     this.warmActiveQualityCaches();
     this.clearAllInputs();
+    this.audio.setMusicPaused(false);
+    this.audio.setMusicUpgradeLow(Boolean(data.pendingUpgrade));
+    this.audio.stopMenuMusic(0.6, true);
     this.audio.unlock();
     this.audio.warmUp(true);
     void this.audio.resume();
@@ -4125,6 +4458,7 @@ export class SolarisEngine {
       this.lastCountdownInt = 0;
       p.invulnTimer = 1.0;
       this.state = 'UPGRADE';
+      this.audio.preloadMusic((data.wave + 1) % 5 === 0 ? 'boss' : 'battle');
     } else {
       this.upgradeTier = null;
       this.upgradeChoices = [];
@@ -4132,6 +4466,7 @@ export class SolarisEngine {
       this.lastCountdownInt = 5;
       p.invulnTimer = 6.0;
       this.state = 'COUNTDOWN';
+      this.audio.preloadMusic(data.wave % 5 === 0 ? 'boss' : 'battle');
     }
 
     this.onSaveChanged?.(toSaveSummary(data));
@@ -4142,6 +4477,7 @@ export class SolarisEngine {
   public returnToTitle(): void {
     this.audio.stopCutsceneAudio();
     this.state = 'TITLE_MENU';
+    this.resetTimeScale();
     this.countdownTimer = 0;
     this.lastCountdownInt = 0;
     this.pausedFromState = 'PLAYING';
@@ -4157,6 +4493,12 @@ export class SolarisEngine {
     this.releaseAllEntities();
     this.phaseShakeTimer = 0;
     this.waveBanner = null;
+    this.audio.setMusicPaused(false);
+    this.audio.setMusicUpgradeLow(false);
+    if (!this.isAutomatedTest()) {
+      this.titleMenuMusicRequested = true;
+      this.audio.playMusic('menu', 1.2);
+    }
     this.emitHud();
   }
 
@@ -4446,6 +4788,9 @@ export class SolarisEngine {
     this.upgradeUsedRerollThisScreen = false;
     this.upgradeRerollSeq += 1;
     this.state = 'UPGRADE';
+    this.audio.setMusicUpgradeLow(true);
+    this.audio.preloadMusic((this.wave + 1) % 5 === 0 ? 'boss' : 'battle');
+    this.resetTimeScale();
     this.clearAllInputs();
     this.resetAutoQualityWindow(performance.now(), 2000);
     this.emitHud();
@@ -4465,6 +4810,10 @@ export class SolarisEngine {
     while (this.floatingTexts.length > 0) {
       this.freeFloatingTexts.push(this.floatingTexts.pop()!);
     }
+    for (let i = 0; i < GRAZE_GLOW_POOL_SIZE; i++) {
+      this.grazeGlows[i].active = false;
+    }
+    this.clearChainQueue();
   }
 
   private releaseEnemyAt(index: number): void {
@@ -4774,6 +5123,7 @@ export class SolarisEngine {
 
       if (this.effectiveQuality !== prevEffective) {
         this.profFrameMarkers |= MARKER_QUALITY;
+        this.pruneCachesForQuality(false);
         this.resize();
         this.onEffectiveQualityChange?.(this.effectiveQuality, false);
       }
@@ -5992,6 +6342,10 @@ export class SolarisEngine {
 
     const queue: EnemyType[] = [];
     const isBossWave = waveNum % 5 === 0;
+    if (!this.isAutomatedTest()) {
+      this.audio.setMusicUpgradeLow(false);
+      this.audio.playMusic(isBossWave ? 'boss' : 'battle', isReload ? 1.0 : 1.2);
+    }
 
     if (isBossWave) {
       const bossKind = getBossKindForWave(waveNum);
@@ -6708,6 +7062,52 @@ export class SolarisEngine {
     }
   }
 
+  private pruneCachesForQuality(clearTransient: boolean): void {
+    const quality = this.effectiveQuality;
+    const qualitySuffix = `_${quality}`;
+    const isLow = quality === 'low';
+    const bulletKeepSuffix = isLow ? '_1' : '_0';
+
+    if (isLow) {
+      this.nebulaCache = null;
+    }
+
+    for (const key of this.enemyThrusterCache.keys()) {
+      if (!key.endsWith(qualitySuffix)) {
+        this.enemyThrusterCache.delete(key);
+      }
+    }
+    for (const key of this.enemyCombinedCache.keys()) {
+      if (!key.endsWith(qualitySuffix)) {
+        this.enemyCombinedCache.delete(key);
+      }
+    }
+    for (const key of this.playerBulletSheetCache.keys()) {
+      if (!key.endsWith(bulletKeepSuffix)) {
+        this.playerBulletSheetCache.delete(key);
+      }
+    }
+
+    const cap = this.getMaxActiveParticles();
+    if (this.particleCursor >= cap) {
+      this.particleCursor = 0;
+    }
+    for (let i = cap; i < PARTICLE_POOL_SIZE; i++) {
+      this.particles[i].active = false;
+    }
+
+    if (clearTransient) {
+      this.floatingTextCache.clear();
+      if (this.glowSpriteCacheCount > 64) {
+        this.glowSpriteCache.clear();
+        this.glowSpriteCacheCount = 0;
+      }
+    } else if (this.glowSpriteCacheCount > 112) {
+      this.glowSpriteCache.clear();
+      this.glowSpriteCacheCount = 0;
+    }
+  }
+
   private warmActiveQualityCaches(): void {
     const w = this.width;
     const h = this.height;
@@ -6735,6 +7135,16 @@ export class SolarisEngine {
     this.ensureBossHullSprite('DREADNOUGHT', 1);
     this.ensureBossHullSprite('DREADNOUGHT', 2);
     this.ensureBossHullSprite('DREADNOUGHT', 3);
+    if (this.benchmarkActive) {
+      this.ensureBossHullSprite('REAPER', 1);
+      this.ensureBossHullSprite('PRISM_MOTHER', 1);
+      this.ensureBossHullSprite('HYDRA', 1);
+      this.ensureBossHullSprite('HYDRA', 2);
+      this.ensureBossHullSprite('HYDRA', 3);
+      this.ensureBossHullSprite('ECLIPSE', 1);
+      this.ensureBossHullSprite('ECLIPSE', 2);
+      this.ensureBossHullSprite('ECLIPSE', 3);
+    }
     this.warmCombatSpriteCaches();
     const q = this.effectiveQuality;
     for (let i = 0; i < TITLE_WARMUP_ENEMY_VARIANTS.length; i++) {
@@ -6836,6 +7246,12 @@ export class SolarisEngine {
       }
       this.updateParticlesAndWaves(dt);
       this.stepTitleWarmUp();
+      if (!this.titleMenuFrameRendered) {
+        this.titleMenuFrameRendered = true;
+      } else if (!this.titleMenuMusicRequested && !this.isAutomatedTest()) {
+        this.titleMenuMusicRequested = true;
+        this.audio.startMenuMusic();
+      }
       return;
     }
 
@@ -6883,6 +7299,7 @@ export class SolarisEngine {
 
     // Dramatic multi-stage player decompression & explosion sequence
     if (this.playerDying) {
+      this.resetTimeScale();
       this.updatePlayerDeathSequence(dt);
       this.updateParticlesAndWaves(dt);
       this.updateFloatingTexts(dt);
@@ -6896,6 +7313,25 @@ export class SolarisEngine {
       return;
     }
 
+    // Advance slow-motion on wall dt (never active in automated benchmark/diagnostic modes)
+    if (this.isAutomatedTest()) {
+      if (this.timeScale !== 1) this.resetTimeScale();
+    } else if (this.slowMoHoldTimer > 0) {
+      this.slowMoHoldTimer = Math.max(0, this.slowMoHoldTimer - dt);
+      this.timeScale = this.slowMoStartScale;
+    } else if (this.slowMoRecoverTimer > 0) {
+      this.slowMoRecoverTimer = Math.max(0, this.slowMoRecoverTimer - dt);
+      const t = 1 - this.slowMoRecoverTimer / this.slowMoRecoverDuration;
+      this.timeScale = this.slowMoStartScale + (1 - this.slowMoStartScale) * Math.min(1, t);
+      if (this.slowMoRecoverTimer <= 0) {
+        this.resetTimeScale();
+      }
+    } else if (this.timeScale !== 1) {
+      this.timeScale = 1;
+    }
+
+    const simDt = this.isAutomatedTest() ? dt : dt * this.timeScale;
+
     if (this.benchmarkActive && this.state === 'PLAYING') {
       this.updateBenchmarkDirector(dt);
     }
@@ -6908,17 +7344,22 @@ export class SolarisEngine {
       }
     }
 
+    if (this.grazeComboCooldown > 0) {
+      this.grazeComboCooldown = Math.max(0, this.grazeComboCooldown - simDt);
+    }
+
     if (this.combo > 1) {
-      this.comboTimer -= dt;
+      this.comboTimer -= simDt;
       if (this.comboTimer <= 0) {
         this.combo = 1;
         this.comboTimer = 0;
+        this.emitHud();
       }
     }
 
     // Staggered boss death blasts over BOSS_DEATH_DELAY before entering Upgrade modal
     if (this.bossDeathTimer > 0) {
-      this.bossDeathTimer -= dt;
+      this.bossDeathTimer -= simDt;
       const elapsed = BOSS_DEATH_DELAY - this.bossDeathTimer;
       while (
         this.bossDeathSubIndex < BOSS_EXPLOSION_TIMES.length &&
@@ -6943,14 +7384,14 @@ export class SolarisEngine {
         this.shakeIntensity = Math.max(this.shakeIntensity, isMainDeath ? 16 : 11);
       }
 
-      this.updatePlayer(dt);
-      this.updateDashTrails(dt);
+      this.updatePlayer(simDt);
+      this.updateDashTrails(simDt);
       if (this.pendingBossClear) {
         this.flushPendingBossClear();
       }
-      this.updateSparks(dt);
-      this.updateParticlesAndWaves(dt);
-      this.updateFloatingTexts(dt);
+      this.updateSparks(simDt);
+      this.updateParticlesAndWaves(simDt);
+      this.updateFloatingTexts(simDt);
 
       if (this.bossDeathTimer <= 0) {
         this.bossDeathTimer = 0;
@@ -7046,17 +7487,18 @@ export class SolarisEngine {
     if (!this.isAutomatedTest() && this.state === 'PLAYING') {
       this.runElapsedTime += dt;
     }
-    this.updatePlayer(dt);
-    this.updateDashTrails(dt);
-    this.updateWaveSpawner(dt);
-    this.updateEnemies(dt);
-    this.updateBullets(dt);
+    this.updatePlayer(simDt);
+    this.updateDashTrails(simDt);
+    this.updateWaveSpawner(simDt);
+    this.updateEnemies(simDt);
+    this.updateBullets(simDt);
     if (this.pendingBossClear) {
       this.flushPendingBossClear();
     }
-    this.updateSparks(dt);
-    this.updateParticlesAndWaves(dt);
-    this.updateFloatingTexts(dt);
+    this.updateChainExplosions(simDt);
+    this.updateSparks(simDt);
+    this.updateParticlesAndWaves(simDt);
+    this.updateFloatingTexts(simDt);
 
     this.hudSyncTimer += dt;
     if (this.hudSyncTimer >= 0.1) {
@@ -7179,11 +7621,20 @@ export class SolarisEngine {
         this.spawnAstrolabeExplosion(p.x, p.y, PALETTE.brass, PALETTE.coral, 'supernova');
       }
     } else if (this.playerDeathTimer >= finishAt) {
-      // Phase 3: Transition cleanly to Game Over summary (keep save until user chooses Play Again or Menu)
+      // Phase 3: Transition cleanly to Game Over summary (ensure save is cleared)
       this.playerDying = false;
+      this.resetTimeScale();
       this.state = 'GAME_OVER';
+      if (!this.isAutomatedTest()) {
+        this.clearSavedGame();
+      }
       this.finalizeCompletedRun();
       this.resetAutoQualityWindow(performance.now(), 2000);
+      if (!this.isAutomatedTest()) {
+        this.audio.setMusicPaused(false);
+        this.audio.setMusicUpgradeLow(false);
+        this.audio.stopMusic(1.5);
+      }
       this.audio.playGameOver();
       this.emitHud();
     }
@@ -7441,6 +7892,9 @@ export class SolarisEngine {
       const backX = p.x - Math.cos(p.angle) * 20;
       const backY = p.y - Math.sin(p.angle) * 20;
       const skinDef = SKIN_DEFS[this.getActiveSkinId()];
+      const thrusterDef = THRUSTER_COLOR_DEFS[this.getActiveThrusterColor()];
+      const thrusterCore = thrusterDef.coreColor ?? skinDef.trailColor;
+      const thrusterGlow = thrusterDef.glowColor ?? skinDef.comboGlowColor;
       this.spawnParticle(
         backX + (this.rand() - 0.5) * 4,
         backY + (this.rand() - 0.5) * 4,
@@ -7448,7 +7902,7 @@ export class SolarisEngine {
         -iy * 90 + (this.rand() - 0.5) * 30,
         2.1,
         0.2,
-        p.overdriveTimer > 0 ? skinDef.comboGlowColor : skinDef.trailColor,
+        p.overdriveTimer > 0 ? thrusterGlow : thrusterCore,
         0.9,
         'spark'
       );
@@ -7957,6 +8411,9 @@ export class SolarisEngine {
         this.spawnShockwave(this.player.x, this.player.y, 180, PALETTE.teal, 2.5, 0.5, true);
         if (this.player.hp === 1) {
           this.tryUnlockMidRunAchievement('survivor');
+        }
+        if ((this.wave + 1) % 5 === 0) {
+          this.audio.preloadMusic('boss');
         }
       } else {
         this.waveCooldown -= dt;
@@ -8941,16 +9398,59 @@ export class SolarisEngine {
           p.invulnTimer <= 0 &&
           p.overdriveTimer <= 0
         ) {
-          // Graze check (Vespa passive 'Ferrão': +2% extra Overdrive per graze)
-          const grazeBonus = SHIP_DEFS[this.getActiveShipId()].stats.grazeOverdriveBonus;
-          if (grazeBonus > 0) {
-            const grazeR = Math.max(0, hitR) + 22;
-            if (distSq < grazeR * grazeR) {
-              b.grazed = true;
-              p.overdriveCharge = Math.min(100, p.overdriveCharge + grazeBonus);
-              if (p.overdriveCharge >= 100) {
-                this.activateOverdrive();
+          // Universal graze check: Vespa replaces base bonus with its higher stat (does not stack)
+          const shipGrazeBonus = SHIP_DEFS[this.getActiveShipId()].stats.grazeOverdriveBonus;
+          const grazeBonus = shipGrazeBonus > 0 ? shipGrazeBonus : GRAZE_BASE_BONUS;
+          const grazeR = Math.max(0, hitR) + 22;
+          if (distSq < grazeR * grazeR) {
+            b.grazed = true;
+            if (!this.isAutomatedTest()) {
+              this.runGrazes += 1;
+            }
+            p.overdriveCharge = Math.min(100, p.overdriveCharge + grazeBonus);
+            if (this.grazeComboCooldown <= 0) {
+              this.grazeComboCooldown = GRAZE_COMBO_COOLDOWN;
+              const prevCombo = this.combo;
+              this.combo = Math.min(8, this.combo + 1);
+              if (!this.isAutomatedTest() && prevCombo < 8 && this.combo >= 8) {
+                this.runMaxComboHits += 1;
               }
+              this.maxCombo = Math.max(this.maxCombo, this.combo);
+              this.comboTimer = this.comboDuration;
+            }
+            // Keep at most 1 active graze floating text by updating it in place
+            const grazeText = translate(this.lang, 'floating.graze');
+            let existingIdx = -1;
+            for (let k = 0; k < this.floatingTexts.length; k++) {
+              if (this.floatingTexts[k].text === grazeText) {
+                existingIdx = k;
+                break;
+              }
+            }
+            if (existingIdx >= 0) {
+              const ft = this.floatingTexts[existingIdx];
+              ft.x = b.x;
+              ft.y = b.y - 10;
+              ft.vy = -34;
+              ft.life = 0.45;
+              ft.maxLife = 0.45;
+            } else {
+              this.spawnFloatingText(b.x, b.y - 10, -34, grazeText, PALETTE.cyanBright, 0.45);
+            }
+            if (this.effectiveQuality !== 'low') {
+              const g = this.grazeGlows[this.grazeGlowCursor];
+              this.grazeGlowCursor = (this.grazeGlowCursor + 1) % GRAZE_GLOW_POOL_SIZE;
+              g.active = true;
+              g.x = b.x;
+              g.y = b.y;
+              g.life = 0.22;
+              g.maxLife = 0.22;
+            }
+            if (!this.isAutomatedTest()) {
+              this.audio.playUiHover();
+            }
+            if (p.overdriveCharge >= 100) {
+              this.activateOverdrive();
             }
           }
         }
@@ -8960,6 +9460,7 @@ export class SolarisEngine {
 
   private flushPendingBossClear(): void {
     this.pendingBossClear = false;
+    this.clearChainQueue();
     const ex = this.bossDeathX;
     const ey = this.bossDeathY;
     const isMainBoss = isMainBossKind(this.bossDeathKind);
@@ -8997,7 +9498,13 @@ export class SolarisEngine {
     this.emitHud();
   }
 
-  private destroyEnemy(index: number, fromSideShot = false): void {
+  private destroyEnemy(
+    index: number,
+    fromSideShot = false,
+    chainDepth = 0,
+    chainSlot = -1,
+    fromChain = false
+  ): void {
     const e = this.enemies[index];
     if (!e) return;
     const ex = e.x;
@@ -9045,6 +9552,15 @@ export class SolarisEngine {
       this.addScore(bossPoints, ex, ey);
       this.hitstopTimer = Math.max(this.hitstopTimer, 0.06);
       this.shakeIntensity = Math.max(this.shakeIntensity, isMainBoss ? 22 : 16);
+      if (isMainBoss) {
+        this.triggerSlowMo(BOSS_SLOWMO_SCALE, BOSS_SLOWMO_HOLD_SEC, BOSS_SLOWMO_RECOVER_SEC);
+      } else {
+        this.triggerSlowMo(
+          MINIBOSS_SLOWMO_SCALE,
+          MINIBOSS_SLOWMO_HOLD_SEC,
+          MINIBOSS_SLOWMO_RECOVER_SEC
+        );
+      }
 
       // Defer enemy bullet & escort cleanup until after collision loops finish
       this.bossDeathTimer = BOSS_DEATH_DELAY;
@@ -9053,6 +9569,9 @@ export class SolarisEngine {
       this.bossDeathKind = deadBossKind;
       this.bossDeathSubIndex = 1;
       this.pendingBossClear = true;
+      if (!this.isAutomatedTest()) {
+        this.audio.stopMusic(1.0);
+      }
       this.emitHud();
       return;
     }
@@ -9146,7 +9665,7 @@ export class SolarisEngine {
       const offset = 18;
       this.spawnEnemy('MINI_SCOUT', ex - offset, ey);
       this.spawnEnemy('MINI_SCOUT', ex + offset, ey);
-    } else if (etype === 'PRISM') {
+    } else if (etype === 'PRISM' && !fromChain) {
       const shardSpeed = 175;
       for (let k = 0; k < 4; k++) {
         if (this.freeBullets.length <= 0) break;
@@ -9165,6 +9684,14 @@ export class SolarisEngine {
           'PRISM'
         );
       }
+    }
+
+    // Queue delayed area explosion for BASTION, SPLITTER, and PRISM (non-recursive)
+    if (
+      (etype === 'BASTION' || etype === 'SPLITTER' || etype === 'PRISM') &&
+      chainDepth < CHAIN_MAX_LINKS
+    ) {
+      this.enqueueChainExplosion(ex, ey, primaryColor, chainDepth, chainSlot);
     }
 
     this.emitHud();
@@ -9294,7 +9821,12 @@ export class SolarisEngine {
     if (p.hp <= 0) {
       p.hp = 0;
       this.playerDying = true;
-      cancelScheduledSave();
+      this.resetTimeScale();
+      if (!this.isAutomatedTest()) {
+        this.clearSavedGame();
+      } else {
+        cancelScheduledSave();
+      }
       this.playerDetonated = false;
       this.playerDeathTimer = 0;
       this.playerVentAccum = 0;
@@ -9583,6 +10115,15 @@ export class SolarisEngine {
         s.rotation += dt * 1.1;
       }
     }
+
+    for (let i = 0; i < GRAZE_GLOW_POOL_SIZE; i++) {
+      const g = this.grazeGlows[i];
+      if (!g.active) continue;
+      g.life -= dt;
+      if (g.life <= 0) {
+        g.active = false;
+      }
+    }
   }
 
   private updateFloatingTexts(dt: number): void {
@@ -9857,16 +10398,13 @@ export class SolarisEngine {
     const w = this.width;
     const h = this.height;
 
-    // Always clear the entire physical backing buffer first to prevent stale frame artifacts
+    // Draw opaque cached radial backdrop directly across the full physical backing buffer
+    const bgCanvas = this.ensureBgCache(w, h);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = PALETTE.bgDeep;
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.drawImage(bgCanvas, 0, 0, this.canvas.width, this.canvas.height);
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
     ctx.save();
-
-    const bgCanvas = this.ensureBgCache(w, h);
-    ctx.drawImage(bgCanvas, 0, 0, w, h);
 
     if (this.state === 'TITLE_MENU') {
       this.renderTitleWarpJump(ctx, w, h);
@@ -9920,6 +10458,19 @@ export class SolarisEngine {
         this.renderPlayer(ctx);
       }
       this.renderParticlesAndWaves(ctx);
+      if (this.effectiveQuality !== 'low') {
+        const prevAlpha = ctx.globalAlpha;
+        const glowSprite = this.getGlowSprite(PALETTE.cyanBright, 16);
+        for (let i = 0; i < GRAZE_GLOW_POOL_SIZE; i++) {
+          const g = this.grazeGlows[i];
+          if (!g.active) continue;
+          const t = g.life / g.maxLife;
+          const r = 10 + (1 - t) * 12;
+          ctx.globalAlpha = t * 0.72;
+          ctx.drawImage(glowSprite, g.x - r, g.y - r, r * 2, r * 2);
+        }
+        ctx.globalAlpha = prevAlpha;
+      }
       if (this.effectiveQuality === 'high') {
         this.renderCombatAdditivePass(ctx, playerVisible);
       }
@@ -10076,8 +10627,8 @@ export class SolarisEngine {
         ctx.save();
         ctx.rotate(body.diskTilt);
 
-        // Animated swirling inner accretion streaks (no setLineDash, no screen readback)
-        if (!isLowBh) {
+        // Animated swirling inner accretion streaks (high quality only; medium uses cached disks + hotspots)
+        if (isHighBh) {
           ctx.lineCap = 'round';
           const flowPhase = spin * 0.9;
           for (let sIdx = 0; sIdx < 2; sIdx++) {
@@ -10093,10 +10644,8 @@ export class SolarisEngine {
             ctx.ellipse(0, 0, rx, ry, 0, a0, a0 + Math.PI * 0.78);
             ctx.stroke();
           }
-        }
 
-        // Back orbiting rocky asteroids (high quality only, capped)
-        if (isHighBh) {
+          // Back orbiting rocky asteroids (high quality only, capped)
           const debLimit = Math.min(body.debris.length, 6);
           for (let d = 0; d < debLimit; d++) {
             const deb = body.debris[d];
@@ -10129,8 +10678,8 @@ export class SolarisEngine {
         ctx.save();
         ctx.rotate(body.diskTilt);
 
-        // Animated foreground plasma flow lines (no setLineDash, no screen readback)
-        if (!isLowBh) {
+        // Animated foreground plasma flow lines (high quality only; medium uses cached disks + hotspots)
+        if (isHighBh) {
           ctx.lineCap = 'round';
           const frontFlow = -spin * 0.95;
           for (let fIdx = 0; fIdx < 2; fIdx++) {
@@ -10232,14 +10781,20 @@ export class SolarisEngine {
     const starTime = this.sceneryAnimTime * 1.8;
     if (this.effectiveQuality === 'high') {
       const starDot = this.ensureStarDotSprite();
+      ctx.fillStyle = PALETTE.ivory;
       for (let i = 0; i < starLimit; i++) {
         const star = this.stars[i];
         const sx = originX + (((star.x * spanW - starScrollX * star.depth) % spanW + spanW) % spanW);
         const sy = originY + (((star.y * spanH - starScrollY * star.depth) % spanH + spanH) % spanH);
         const twinkle = 0.72 + 0.28 * Math.sin(starTime + star.twinklePhase);
         ctx.globalAlpha = star.alpha * twinkle;
-        const r = star.size * invSqrtZoom * 1.35;
-        ctx.drawImage(starDot, sx - r, sy - r, r * 2, r * 2);
+        if (star.size >= 1.95) {
+          const r = star.size * invSqrtZoom * 1.35;
+          ctx.drawImage(starDot, sx - r, sy - r, r * 2, r * 2);
+        } else {
+          const r = star.size * invSqrtZoom;
+          ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
+        }
       }
     } else {
       ctx.fillStyle = PALETTE.ivory;
@@ -10961,12 +11516,15 @@ export class SolarisEngine {
   ): void {
     const pair = this.getOrBuildActiveShipSpritePair();
     const skinDef = SKIN_DEFS[this.getActiveSkinId()];
+    const thrusterDef = THRUSTER_COLOR_DEFS[this.getActiveThrusterColor()];
+    const thrusterCore = thrusterDef.coreColor ?? skinDef.trailColor;
+    const thrusterGlow = thrusterDef.glowColor ?? skinDef.comboGlowColor;
 
     // Thruster flame behind engine nozzle
     if (thrustScale > 0.1) {
       const flameLen = (11 + Math.sin(this.ambientTime * 42) * 3.5) * thrustScale;
       const nozzleX = pair ? -20 : -11;
-      ctx.fillStyle = overdrive ? skinDef.comboGlowColor : skinDef.trailColor;
+      ctx.fillStyle = overdrive ? thrusterGlow : thrusterCore;
       ctx.beginPath();
       ctx.moveTo(nozzleX, -4.5);
       ctx.lineTo(nozzleX - flameLen, 0);
@@ -11001,17 +11559,15 @@ export class SolarisEngine {
   }
 
   private renderDashTrails(ctx: CanvasRenderingContext2D): void {
-    const quality = this.effectiveQuality;
-    const isMedium = quality === 'medium';
     const minX = this.viewMinX;
     const maxX = this.viewMaxX;
     const minY = this.viewMinY;
     const maxY = this.viewMaxY;
 
     const skinDef = SKIN_DEFS[this.getActiveSkinId()];
-    ctx.strokeStyle = skinDef.trailColor;
-    ctx.lineWidth = 1.6;
-    ctx.fillStyle = skinDef.comboGlowColor;
+    const thrusterDef = THRUSTER_COLOR_DEFS[this.getActiveThrusterColor()];
+    ctx.strokeStyle = thrusterDef.coreColor ?? skinDef.trailColor;
+    ctx.lineWidth = this.effectiveQuality === 'medium' ? 2.1 : 1.6;
 
     for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
       const node = this.dashTrailPool[i];
@@ -11021,12 +11577,6 @@ export class SolarisEngine {
         continue;
       }
       const alpha = Math.max(0, node.life / node.maxLife);
-      if (isMedium) {
-        ctx.globalAlpha = alpha * 0.25;
-        ctx.beginPath();
-        ctx.arc(node.x, node.y, node.radius * 0.9, 0, Math.PI * 2);
-        ctx.fill();
-      }
       ctx.globalAlpha = alpha * 0.72;
       ctx.beginPath();
       ctx.arc(node.x, node.y, node.radius * (0.55 + 0.3 * alpha), 0, Math.PI * 2);
@@ -11941,7 +12491,7 @@ export class SolarisEngine {
     const logicalH = 56;
     const originX = 56;
     const originY = 28;
-    const texScale = quality === 'low' ? 1.5 : 2;
+    const texScale = quality === 'low' ? 1.25 : 1.5;
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(logicalW * texScale);
     canvas.height = Math.round(logicalH * texScale);
@@ -12084,7 +12634,7 @@ export class SolarisEngine {
     const logicalH = maxY - minY;
     const originX = -minX;
     const originY = -minY;
-    const texScale = quality === 'low' ? 1.5 : 2;
+    const texScale = quality === 'low' ? 1.25 : 1.5;
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(2, Math.ceil(logicalW * texScale));
@@ -12163,7 +12713,8 @@ export class SolarisEngine {
         for (let i = 0; i < count; i++) {
           const e = bucket[i];
           const isFlashing = e.hitFlash > 0;
-          const shake = e.aiState === 'WINDUP' ? (Math.random() - 0.5) * 3.5 : 0;
+          const shake =
+            e.aiState === 'WINDUP' ? Math.sin(this.ambientTime * 68 + e.id * 17) * 1.75 : 0;
           const tx = (e.x + shake) * ws + wtX;
           const ty = (e.y + shake) * ws + wtY;
           ctx.setTransform(ws, 0, 0, ws, tx, ty);
@@ -12206,7 +12757,8 @@ export class SolarisEngine {
       for (let i = 0; i < count; i++) {
         const e = bucket[i];
         const isFlashing = e.hitFlash > 0;
-        const shake = e.aiState === 'WINDUP' ? (Math.random() - 0.5) * 3.5 : 0;
+        const shake =
+          e.aiState === 'WINDUP' ? Math.sin(this.ambientTime * 68 + e.id * 17) * 1.75 : 0;
         const tx = (e.x + shake) * ws + wtX;
         const ty = (e.y + shake) * ws + wtY;
         const cosA = Math.cos(e.angle);
@@ -12280,7 +12832,7 @@ export class SolarisEngine {
                   : enemyType === 'AEGIS'
                     ? PALETTE.coralBright
                     : PALETTE.brass;
-            if (quality === 'low') {
+            if (quality !== 'high') {
               const bw = e.radius * 1.4;
               ctx.fillStyle = 'rgba(11, 14, 20, 0.72)';
               ctx.fillRect(-bw * 0.5, -e.radius - 9, bw, 3.5);
@@ -12328,7 +12880,7 @@ export class SolarisEngine {
                   : enemyType === 'AEGIS'
                     ? PALETTE.coralBright
                     : PALETTE.brass;
-            if (quality === 'low') {
+            if (quality !== 'high') {
               const bw = e.radius * 1.4;
               ctx.fillStyle = 'rgba(11, 14, 20, 0.72)';
               ctx.fillRect(-bw * 0.5, -e.radius - 9, bw, 3.5);
@@ -12935,9 +13487,10 @@ export class SolarisEngine {
     const isLow = this.effectiveQuality === 'low';
     const isMedium = this.effectiveQuality === 'medium';
 
-    // Pass 1: Medium quality halo pass for large enemy orbs (high additive halos are batched later)
+    // Pass 1: Medium quality halo pass for large enemy orbs (cached glow sprite avoids per-bullet arc paths)
     if (isMedium) {
-      ctx.fillStyle = 'rgba(255, 123, 102, 0.24)';
+      const orbHalo = this.getGlowSprite(PALETTE.coralBright, 24);
+      ctx.globalAlpha = 0.34;
       for (let i = 0; i < this.bullets.length; i++) {
         const b = this.bullets[i];
         if (b.fromPlayer || b.radius < 10) continue;
@@ -12946,10 +13499,9 @@ export class SolarisEngine {
         }
         const pulse = 1 + Math.sin(this.ambientTime * 11 + b.x * 0.04) * 0.09;
         const glowRadius = b.radius * 2 * pulse;
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, glowRadius, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.drawImage(orbHalo, b.x - glowRadius, b.y - glowRadius, glowRadius * 2, glowRadius * 2);
       }
+      ctx.globalAlpha = 1;
     }
 
     // Pass 2: Enemy bullets (axis-aligned, zero setTransform toggles, cached orb & heavy-ring sprites)
@@ -13129,7 +13681,8 @@ export class SolarisEngine {
       ctx.setTransform(ws, 0, 0, ws, wtX, wtY);
     }
 
-    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+    const scanLimit = Math.min(PARTICLE_POOL_SIZE, this.getMaxActiveParticles());
+    for (let i = 0; i < scanLimit; i++) {
       const pt = this.particles[i];
       if (!pt.active) continue;
       if (pt.x < cullMinX || pt.x > cullMaxX || pt.y < cullMinY || pt.y > cullMaxY) {
@@ -13201,7 +13754,7 @@ export class SolarisEngine {
       } else {
         ctx.globalAlpha = alpha;
         const r = Math.max(0.6, pt.size * (0.4 + 0.6 * alpha));
-        if (r <= 3 || isLow) {
+        if (r <= (isHigh ? 3 : 5) || isLow) {
           ctx.fillStyle = pt.color;
           ctx.fillRect(pt.x - r, pt.y - r, r * 2, r * 2);
         } else {
@@ -13245,6 +13798,7 @@ export class SolarisEngine {
     ctx.globalCompositeOperation = 'lighter';
 
     // 1. Dash trail glows
+    const dashGlow = this.getGlowSprite('#3EC1B0', 24);
     for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
       const node = this.dashTrailPool[i];
       if (!node.active) continue;
@@ -13253,12 +13807,12 @@ export class SolarisEngine {
         continue;
       }
       const alpha = Math.max(0, node.life / node.maxLife);
-      const glow = this.getGlowSprite('#3EC1B0', glowR);
       ctx.globalAlpha = alpha * 0.45;
-      ctx.drawImage(glow, node.x - glowR, node.y - glowR, glowR * 2, glowR * 2);
+      ctx.drawImage(dashGlow, node.x - glowR, node.y - glowR, glowR * 2, glowR * 2);
     }
 
     // 2. Large enemy bullet halos
+    const bulletHalo = this.getGlowSprite(PALETTE.coralBright, 28);
     ctx.globalAlpha = 0.58;
     for (let i = 0; i < this.bullets.length; i++) {
       const b = this.bullets[i];
@@ -13269,8 +13823,7 @@ export class SolarisEngine {
       }
       const pulse = 1 + Math.sin(this.ambientTime * 11 + b.x * 0.04) * 0.09;
       const glowRadius = b.radius * 2 * pulse;
-      const glowSprite = this.getGlowSprite(PALETTE.coralBright, glowRadius);
-      ctx.drawImage(glowSprite, b.x - glowRadius, b.y - glowRadius, glowRadius * 2, glowRadius * 2);
+      ctx.drawImage(bulletHalo, b.x - glowRadius, b.y - glowRadius, glowRadius * 2, glowRadius * 2);
     }
 
     // 3. Boss & Mini-Boss reactor core glows + windup muzzle glows
@@ -13439,9 +13992,11 @@ export class SolarisEngine {
     const isHigh = this.effectiveQuality === 'high';
     const maxIndicators = this.effectiveQuality === 'low' ? 6 : this.effectiveQuality === 'medium' ? 8 : 12;
 
-    // Collect top maxIndicators offscreen enemies (bosses always prioritized, then closest)
-    const selectedEnemies: Enemy[] = [];
-    const selectedScores: number[] = [];
+    // Collect top maxIndicators offscreen enemies (reusable scratch arrays, zero per-frame alloc)
+    const selectedEnemies = this.offscreenSelectedEnemies;
+    const selectedScores = this.offscreenSelectedScores;
+    selectedEnemies.length = 0;
+    selectedScores.length = 0;
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];

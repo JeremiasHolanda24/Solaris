@@ -1,7 +1,17 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Lock, Rocket, X } from 'lucide-react';
-import { HangarData, SHIP_DEFS, SHIP_IDS, SKIN_DEFS, SKIN_IDS } from '../game/hangar';
-import { EffectiveQuality, ShipId, SkinId } from '../game/types';
+import {
+  HangarData,
+  SHIELD_COLOR_DEFS,
+  SHIELD_COLOR_IDS,
+  SHIP_DEFS,
+  SHIP_IDS,
+  SKIN_DEFS,
+  SKIN_IDS,
+  THRUSTER_COLOR_DEFS,
+  THRUSTER_COLOR_IDS,
+} from '../game/hangar';
+import { EffectiveQuality, ShieldColorId, ShipId, SkinId, ThrusterColorId } from '../game/types';
 import { TranslationKey, useI18n } from '../i18n';
 
 interface HangarModalProps {
@@ -11,7 +21,12 @@ interface HangarModalProps {
   getPreviewCanvas: (shipId: ShipId, skinId: SkinId) => HTMLCanvasElement | null;
   onEquipShip: (shipId: ShipId) => void;
   onEquipSkin: (skinId: SkinId) => void;
+  onEquipShieldColor: (colorId: ShieldColorId) => void;
+  onEquipThrusterColor: (colorId: ThrusterColorId) => void;
   onClose: () => void;
+  onHover: () => void;
+  onSelectSound: () => void;
+  onEquipSound: () => void;
 }
 
 const STAT_KEYS = ['hull', 'speed', 'fireRate', 'dash'] as const;
@@ -41,7 +56,12 @@ function HangarModalInner({
   getPreviewCanvas,
   onEquipShip,
   onEquipSkin,
+  onEquipShieldColor,
+  onEquipThrusterColor,
   onClose,
+  onHover,
+  onSelectSound,
+  onEquipSound,
 }: HangarModalProps) {
   const { t } = useI18n();
   const [focusedShip, setFocusedShip] = useState<ShipId>(hangarData.selectedShip);
@@ -58,6 +78,10 @@ function HangarModalInner({
 
   const focusedShipDef = SHIP_DEFS[focusedShip];
   const focusedSkinDef = SKIN_DEFS[focusedSkin];
+  const activeShieldDef = SHIELD_COLOR_DEFS[hangarData.shieldColor];
+  const activeThrusterDef = THRUSTER_COLOR_DEFS[hangarData.thrusterColor];
+  const previewThrusterColor = activeThrusterDef.coreColor ?? focusedSkinDef.trailColor;
+  const previewThrusterGlow = activeThrusterDef.glowColor ?? focusedSkinDef.comboGlowColor;
   const allowSpin = effectiveQuality !== 'low';
 
   // Redraw 160x160 preview canvas whenever selected ship/skin changes
@@ -77,6 +101,25 @@ function HangarModalInner({
     ctx.beginPath();
     ctx.arc(w * 0.5, h * 0.5, w * 0.42, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Live thruster plume preview beneath the ship nozzle (ship points upward)
+    ctx.save();
+    ctx.fillStyle = previewThrusterColor;
+    ctx.globalAlpha = !shipUnlocked || !skinUnlocked ? 0.4 : 0.85;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5 - 10, h * 0.5 + 31);
+    ctx.lineTo(w * 0.5, h * 0.5 + 62);
+    ctx.lineTo(w * 0.5 + 10, h * 0.5 + 31);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = previewThrusterGlow;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5 - 5, h * 0.5 + 31);
+    ctx.lineTo(w * 0.5, h * 0.5 + 50);
+    ctx.lineTo(w * 0.5 + 5, h * 0.5 + 31);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
 
     const sprite = getPreviewCanvas(focusedShip, focusedSkin);
     if (sprite) {
@@ -105,15 +148,30 @@ function HangarModalInner({
       ctx.stroke();
       ctx.restore();
     }
-  }, [focusedShip, focusedSkin, focusedSkinDef.swatchHex, getPreviewCanvas, shipUnlocked, skinUnlocked]);
+  }, [
+    focusedShip,
+    focusedSkin,
+    focusedSkinDef.swatchHex,
+    getPreviewCanvas,
+    previewThrusterColor,
+    previewThrusterGlow,
+    shipUnlocked,
+    skinUnlocked,
+  ]);
 
   const handleEquip = useCallback(() => {
-    if (!shipUnlocked && !skinUnlocked) return;
-    if (shipUnlocked && !isShipEquipped) {
+    if (!shipUnlocked || !skinUnlocked) return;
+    let changed = false;
+    if (!isShipEquipped) {
       onEquipShip(focusedShip);
+      changed = true;
     }
-    if (skinUnlocked && !isSkinEquipped) {
+    if (!isSkinEquipped) {
       onEquipSkin(focusedSkin);
+      changed = true;
+    }
+    if (changed) {
+      onEquipSound();
     }
   }, [
     focusedShip,
@@ -122,6 +180,7 @@ function HangarModalInner({
     isSkinEquipped,
     onEquipShip,
     onEquipSkin,
+    onEquipSound,
     shipUnlocked,
     skinUnlocked,
   ]);
@@ -141,6 +200,7 @@ function HangarModalInner({
           const nextIdx = (idx + dir + SHIP_IDS.length) % SHIP_IDS.length;
           return SHIP_IDS[nextIdx];
         });
+        onSelectSound();
         return;
       }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -151,6 +211,7 @@ function HangarModalInner({
           const nextIdx = (idx + dir + SKIN_IDS.length) % SKIN_IDS.length;
           return SKIN_IDS[nextIdx];
         });
+        onSelectSound();
         return;
       }
       if (e.key === 'Enter') {
@@ -162,7 +223,7 @@ function HangarModalInner({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleEquip, onClose]);
+  }, [handleEquip, onClose, onSelectSound]);
 
   const clampedScale = Math.max(0.85, Math.min(1.15, hudScale));
 
@@ -191,6 +252,7 @@ function HangarModalInner({
           <button
             type="button"
             onClick={onClose}
+            onMouseEnter={onHover}
             aria-label={t('hangar.close')}
             className="flex h-11 w-11 items-center justify-center rounded-md border border-[#F4EFE6]/15 bg-[#152238] text-[#F4EFE6] transition-colors hover:border-[#E8B84B]/60 hover:bg-[#1B2D48] focus:outline-none focus:ring-2 focus:ring-[#E8B84B]"
           >
@@ -255,6 +317,7 @@ function HangarModalInner({
                 type="button"
                 disabled={!canEquip}
                 onClick={handleEquip}
+                onMouseEnter={canEquip ? onHover : undefined}
                 className={`mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border px-4 py-2 text-xs font-bold uppercase tracking-[0.12em] transition-colors focus:outline-none focus:ring-2 focus:ring-[#E8B84B] ${
                   canEquip
                     ? 'border-[#E8B84B] bg-[#E8B84B] text-[#0B1320] hover:bg-[#F1C965]'
@@ -298,7 +361,13 @@ function HangarModalInner({
                       <button
                         key={shipId}
                         type="button"
-                        onClick={() => setFocusedShip(shipId)}
+                        onClick={() => {
+                          if (focusedShip !== shipId) {
+                            setFocusedShip(shipId);
+                            onSelectSound();
+                          }
+                        }}
+                        onMouseEnter={onHover}
                         className={`flex min-h-[44px] flex-col rounded-md border p-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[#E8B84B] ${
                           selected
                             ? 'border-[#E8B84B] bg-[#16243B]'
@@ -363,7 +432,13 @@ function HangarModalInner({
                       <button
                         key={skinId}
                         type="button"
-                        onClick={() => setFocusedSkin(skinId)}
+                        onClick={() => {
+                          if (focusedSkin !== skinId) {
+                            setFocusedSkin(skinId);
+                            onSelectSound();
+                          }
+                        }}
+                        onMouseEnter={onHover}
                         aria-label={`${t(`skin.${skinId}.name` as TranslationKey)}${unlocked ? '' : ` (${t('hangar.locked')})`}`}
                         className={`flex min-h-[44px] min-w-[44px] items-center gap-2 rounded-md border px-3 py-2 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[#E8B84B] ${
                           selected
@@ -394,6 +469,109 @@ function HangarModalInner({
                     <span>{t(`skin.${focusedSkin}.unlock` as TranslationKey)}</span>
                   </p>
                 )}
+              </div>
+
+              {/* Shield Color (HUD) */}
+              <div>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#E8B84B]">
+                    {t('hangar.shieldColor')}
+                  </h3>
+                  <div className="flex items-center gap-1" aria-hidden="true">
+                    {[0, 1, 2].map((i) => (
+                      <svg key={i} viewBox="0 0 16 16" className="h-3.5 w-3.5">
+                        <polygon
+                          points="8,1 15,8 8,15 1,8"
+                          fill={i < 2 ? activeShieldDef.fill : 'transparent'}
+                          stroke={i < 2 ? activeShieldDef.stroke : 'rgba(244,239,230,0.28)'}
+                          strokeWidth="1.6"
+                        />
+                      </svg>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {SHIELD_COLOR_IDS.map((colorId) => {
+                    const def = SHIELD_COLOR_DEFS[colorId];
+                    const active = hangarData.shieldColor === colorId;
+                    return (
+                      <button
+                        key={colorId}
+                        type="button"
+                        onClick={() => {
+                          if (!active) {
+                            onEquipShieldColor(colorId);
+                            onSelectSound();
+                          }
+                        }}
+                        onMouseEnter={onHover}
+                        aria-pressed={active}
+                        aria-label={t(`shieldColor.${colorId}` as TranslationKey)}
+                        className={`flex min-h-[40px] items-center gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[#E8B84B] ${
+                          active
+                            ? 'border-[#E8B84B] bg-[#16243B]'
+                            : 'border-[#F4EFE6]/12 bg-[#101A2C] hover:border-[#E8B84B]/45'
+                        }`}
+                      >
+                        <svg viewBox="0 0 16 16" className="h-4 w-4 shrink-0" aria-hidden="true">
+                          <polygon
+                            points="8,1 15,8 8,15 1,8"
+                            fill={def.fill}
+                            stroke={def.stroke}
+                            strokeWidth="1.4"
+                          />
+                        </svg>
+                        <span className="text-[11px] font-medium text-[#F4EFE6]">
+                          {t(`shieldColor.${colorId}` as TranslationKey)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Thruster Color */}
+              <div>
+                <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#E8B84B]">
+                  {t('hangar.thrusterColor')}
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  {THRUSTER_COLOR_IDS.map((colorId) => {
+                    const def = THRUSTER_COLOR_DEFS[colorId];
+                    const active = hangarData.thrusterColor === colorId;
+                    return (
+                      <button
+                        key={colorId}
+                        type="button"
+                        onClick={() => {
+                          if (!active) {
+                            onEquipThrusterColor(colorId);
+                            onSelectSound();
+                          }
+                        }}
+                        onMouseEnter={onHover}
+                        aria-pressed={active}
+                        aria-label={t(`thrusterColor.${colorId}` as TranslationKey)}
+                        className={`flex min-h-[40px] items-center gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[#E8B84B] ${
+                          active
+                            ? 'border-[#E8B84B] bg-[#16243B]'
+                            : 'border-[#F4EFE6]/12 bg-[#101A2C] hover:border-[#E8B84B]/45'
+                        }`}
+                      >
+                        <span
+                          className="relative flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-[#F4EFE6]/45"
+                          style={{ background: def.swatchHex }}
+                          aria-hidden="true"
+                        >
+                          {active && <Check className="h-2.5 w-2.5 text-[#0B1320]" />}
+                        </span>
+                        <span className="text-[11px] font-medium text-[#F4EFE6]">
+                          {t(`thrusterColor.${colorId}` as TranslationKey)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>

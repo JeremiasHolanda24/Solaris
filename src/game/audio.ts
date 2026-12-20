@@ -6,6 +6,7 @@ export interface AudioSettings {
   sfx: number;
   voice: number;
   ui: number;
+  music: number;
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
@@ -13,7 +14,34 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   sfx: 0.9,
   voice: 0.5,
   ui: 0.85,
+  music: 0.5,
 };
+
+export type MusicTrack = 'menu' | 'battle' | 'boss';
+
+const MUSIC_URLS: Record<MusicTrack, string> = {
+  menu: '/assets/audio/solaris_menu_theme.mp3',
+  battle: '/assets/audio/solaris_battle_theme.mp3',
+  boss: '/assets/audio/solaris_boss_theme.mp3',
+};
+const MENU_MUSIC_FADE_IN_SEC = 1.2;
+const MUSIC_CROSSFADE_SEC = 1.2;
+const MUSIC_MAX_DECODED_BUFFERS = 2;
+const MUSIC_NORMAL_FREQ_HZ = 20000;
+const MUSIC_PAUSED_FREQ_HZ = 600;
+const MUSIC_PAUSED_GAIN = 0.25;
+const MUSIC_UPGRADE_GAIN = 0.25;
+const MUSIC_DUCK_GAIN = 0.62;
+const MUSIC_REPEAT_DUCK_GAIN = 0.78;
+const MUSIC_DUCK_DURATION_SEC = 1.9;
+
+interface MusicSlot {
+  track: MusicTrack;
+  source: AudioBufferSourceNode;
+  envGain: GainNode;
+  stopTimer: number | null;
+  releaseOnStop: boolean;
+}
 
 const PENTATONIC_HZ = [440, 493.88, 554.37, 659.25, 739.99, 880, 987.77, 1108.73];
 const OVERDRIVE_NOTES = [440, 554.37, 659.25, 880];
@@ -21,11 +49,10 @@ const WAVE_CLEAR_NOTES = [523.25, 659.25, 783.99];
 const CHIMES_FULL_HEAL = [783.99, 1046.5];
 const CHIMES_PARTIAL_HEAL = [659.25, 987.77];
 const CRITICAL_WARN_NOTES = [138.59, 103.83];
-const LOW_WARN_NOTES = [138.59];
 const GAME_OVER_NOTES = [392.0, 349.23, 293.66, 220.0];
 
-function clamp01(val: number): number {
-  if (!Number.isFinite(val)) return 1;
+function clamp01(val: number, fallback = 1): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
   return Math.max(0, Math.min(1, val));
 }
 
@@ -35,6 +62,10 @@ export class GameAudio {
   private sfxBus: GainNode | null = null;
   private voiceBus: GainNode | null = null;
   private uiBus: GainNode | null = null;
+  private musicBus: GainNode | null = null;
+  private musicFilter: BiquadFilterNode | null = null;
+  private musicModGain: GainNode | null = null;
+  private musicDuckGain: GainNode | null = null;
 
   private muted: boolean = false;
   private temporaryMuted: boolean = false;
@@ -49,13 +80,26 @@ export class GameAudio {
     masterGain: GainNode;
   } | null = null;
 
-  private voiceBuffers: Partial<Record<'hullLow' | 'hullCritical', AudioBuffer>> = {};
-  private voiceRawPromises: Partial<Record<'hullLow' | 'hullCritical', Promise<ArrayBuffer | null>>> = {};
+  private voiceBuffers: Partial<Record<'hullCritical', AudioBuffer>> = {};
+  private voiceRawPromises: Partial<Record<'hullCritical', Promise<ArrayBuffer | null>>> = {};
   private voiceLoading = false;
   private uiClickRawPromise: Promise<ArrayBuffer | null> | null = null;
   private uiClickBuffer: AudioBuffer | null = null;
   private uiClickDecodePromise: Promise<AudioBuffer | null> | null = null;
   private uiClickFailed = false;
+  private musicBuffers: Partial<Record<MusicTrack, AudioBuffer>> = {};
+  private musicBufferOrder: MusicTrack[] = [];
+  private musicLoadPromises: Partial<Record<MusicTrack, Promise<AudioBuffer | null>>> = {};
+  private musicLoadGen: Record<MusicTrack, number> = { menu: 0, battle: 0, boss: 0 };
+  private musicPlayRequestGen = 0;
+  private activeMusic: MusicSlot | null = null;
+  private fadingMusic: MusicSlot[] = [];
+  private wantedMusicTrack: MusicTrack | null = null;
+  private wantedMusicFadeSec = 1.0;
+  private startingMusicTrack: MusicTrack | null = null;
+  private musicPaused = false;
+  private musicUpgradeLow = false;
+  private musicDuckTimer: number | null = null;
   private activeWarningSource: AudioBufferSourceNode | null = null;
   private cutsceneMasterGain: GainNode | null = null;
   private cutsceneStopNodes: Array<{ stop: (when?: number) => void }> = [];
@@ -95,9 +139,6 @@ export class GameAudio {
       this.uiClickRawPromise = fetch('/assets/audio/ui_click.mp3')
         .then((res) => (res.ok ? res.arrayBuffer() : null))
         .catch(() => null);
-      this.voiceRawPromises.hullLow = fetch('/assets/audio/hull_low.mp3')
-        .then((res) => (res.ok ? res.arrayBuffer() : null))
-        .catch(() => null);
       this.voiceRawPromises.hullCritical = fetch('/assets/audio/hull_critical.mp3')
         .then((res) => (res.ok ? res.arrayBuffer() : null))
         .catch(() => null);
@@ -112,6 +153,7 @@ export class GameAudio {
           sfx: clamp01(parsed.sfx ?? DEFAULT_AUDIO_SETTINGS.sfx),
           voice: clamp01(parsed.voice ?? DEFAULT_AUDIO_SETTINGS.voice),
           ui: clamp01(parsed.ui ?? DEFAULT_AUDIO_SETTINGS.ui),
+          music: clamp01(parsed.music ?? DEFAULT_AUDIO_SETTINGS.music, DEFAULT_AUDIO_SETTINGS.music),
         };
       }
     } catch {
@@ -138,8 +180,12 @@ export class GameAudio {
       sfx: clamp01(partial.sfx ?? this.settings.sfx),
       voice: clamp01(partial.voice ?? this.settings.voice),
       ui: clamp01(partial.ui ?? this.settings.ui),
+      music: clamp01(partial.music ?? this.settings.music, DEFAULT_AUDIO_SETTINGS.music),
     };
     this.applyBusGains();
+    if (this.wantedMusicTrack && this.settings.master > 0.001) {
+      this.tryStartMusicPlayback(this.wantedMusicFadeSec);
+    }
     if (this.saveSettingsTimer !== null) {
       window.clearTimeout(this.saveSettingsTimer);
     }
@@ -158,11 +204,14 @@ export class GameAudio {
     this.muted = nextMuted;
     if (this.muted) {
       this.stopWarningVoice();
-      this.stopPauseHum();
+      this.stopPauseHumOscillators();
       this.stopCutsceneAudio();
       this.silenceSfxPools();
     }
     this.applyBusGains();
+    if (!this.muted && this.wantedMusicTrack) {
+      this.tryStartMusicPlayback(this.wantedMusicFadeSec);
+    }
     try {
       localStorage.setItem(MUTE_KEY, String(this.muted));
     } catch {
@@ -180,7 +229,7 @@ export class GameAudio {
     this.temporaryMuted = nextMuted;
     if (nextMuted) {
       this.stopWarningVoice();
-      this.stopPauseHum();
+      this.stopPauseHumOscillators();
       this.stopCutsceneAudio();
       this.silenceSfxPools();
       this.applyBusGains();
@@ -190,13 +239,22 @@ export class GameAudio {
     } else {
       this.applyBusGains();
       if (!this.muted && this.settings.master > 0.001 && this.ctx && this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
+        this.ctx
+          .resume()
+          .then(() => {
+            if (this.wantedMusicTrack) {
+              this.tryStartMusicPlayback(this.wantedMusicFadeSec);
+            }
+          })
+          .catch(() => {});
+      } else if (this.wantedMusicTrack) {
+        this.tryStartMusicPlayback(this.wantedMusicFadeSec);
       }
     }
   }
 
   private applyBusGains(): void {
-    if (!this.ctx || !this.masterBus || !this.sfxBus || !this.voiceBus || !this.uiBus) return;
+    if (!this.ctx || !this.masterBus || !this.sfxBus || !this.voiceBus || !this.uiBus || !this.musicBus) return;
     const now = this.ctx.currentTime;
     const masterGain = this.muted || this.temporaryMuted ? 0 : this.settings.master;
     if (masterGain === 0) {
@@ -208,6 +266,7 @@ export class GameAudio {
     this.sfxBus.gain.setTargetAtTime(this.settings.sfx, now, 0.015);
     this.voiceBus.gain.setTargetAtTime(this.settings.voice, now, 0.015);
     this.uiBus.gain.setTargetAtTime(this.settings.ui, now, 0.015);
+    this.musicBus.gain.setTargetAtTime(this.settings.music, now, 0.015);
   }
 
   private ensureContext(): AudioContext | null {
@@ -220,20 +279,48 @@ export class GameAudio {
       this.sfxBus = this.ctx.createGain();
       this.voiceBus = this.ctx.createGain();
       this.uiBus = this.ctx.createGain();
+      this.musicBus = this.ctx.createGain();
+      this.musicDuckGain = this.ctx.createGain();
+      this.musicModGain = this.ctx.createGain();
+      this.musicFilter = this.ctx.createBiquadFilter();
+
+      const initTime = this.ctx.currentTime;
+      this.musicFilter.type = 'lowpass';
+      this.musicFilter.frequency.setValueAtTime(
+        this.musicPaused ? MUSIC_PAUSED_FREQ_HZ : MUSIC_NORMAL_FREQ_HZ,
+        initTime
+      );
+      this.musicFilter.Q.setValueAtTime(0.7, initTime);
+      this.musicModGain.gain.setValueAtTime(this.getMusicModTarget(), initTime);
+      this.musicDuckGain.gain.setValueAtTime(1, initTime);
 
       this.sfxBus.connect(this.masterBus);
       this.voiceBus.connect(this.masterBus);
       this.uiBus.connect(this.masterBus);
+      this.musicFilter.connect(this.musicModGain);
+      this.musicModGain.connect(this.musicDuckGain);
+      this.musicDuckGain.connect(this.musicBus);
+      this.musicBus.connect(this.masterBus);
       this.masterBus.connect(this.ctx.destination);
 
-      this.masterBus.gain.setValueAtTime(this.muted ? 0 : this.settings.master, this.ctx.currentTime);
-      this.sfxBus.gain.setValueAtTime(this.settings.sfx, this.ctx.currentTime);
-      this.voiceBus.gain.setValueAtTime(this.settings.voice, this.ctx.currentTime);
-      this.uiBus.gain.setValueAtTime(this.settings.ui, this.ctx.currentTime);
+      this.masterBus.gain.setValueAtTime(this.muted ? 0 : this.settings.master, initTime);
+      this.sfxBus.gain.setValueAtTime(this.settings.sfx, initTime);
+      this.voiceBus.gain.setValueAtTime(this.settings.voice, initTime);
+      this.uiBus.gain.setValueAtTime(this.settings.ui, initTime);
+      this.musicBus.gain.setValueAtTime(this.settings.music, initTime);
       this.ensureReusableFilters(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+      this.ctx
+        .resume()
+        .then(() => {
+          if (this.wantedMusicTrack) {
+            this.tryStartMusicPlayback(this.wantedMusicFadeSec);
+          }
+        })
+        .catch(() => {});
+    } else if (this.wantedMusicTrack) {
+      this.tryStartMusicPlayback(this.wantedMusicFadeSec);
     }
     if (!this.voiceLoading) {
       this.preloadHullVoices(this.ctx);
@@ -524,8 +611,7 @@ export class GameAudio {
 
   private preloadHullVoices(ctx: AudioContext): void {
     this.voiceLoading = true;
-    const urls: Record<'hullLow' | 'hullCritical', string> = {
-      hullLow: '/assets/audio/hull_low.mp3',
+    const urls: Record<'hullCritical', string> = {
       hullCritical: '/assets/audio/hull_critical.mp3',
     };
 
@@ -588,13 +674,429 @@ export class GameAudio {
       });
   }
 
+  private getMusicModTarget(): number {
+    return Math.min(
+      this.musicPaused ? MUSIC_PAUSED_GAIN : 1,
+      this.musicUpgradeLow ? MUSIC_UPGRADE_GAIN : 1
+    );
+  }
+
+  private getMusicInputNode(): AudioNode | null {
+    return this.musicFilter ?? this.musicBus;
+  }
+
+  private touchBufferOrder(track: MusicTrack): void {
+    const idx = this.musicBufferOrder.indexOf(track);
+    if (idx !== -1) {
+      this.musicBufferOrder.splice(idx, 1);
+    }
+    this.musicBufferOrder.push(track);
+  }
+
+  private isTrackInUse(track: MusicTrack): boolean {
+    if (this.activeMusic?.track === track) return true;
+    for (let i = 0; i < this.fadingMusic.length; i++) {
+      if (this.fadingMusic[i].track === track) return true;
+    }
+    return false;
+  }
+
+  private releaseTrackBuffer(track: MusicTrack, forceIfFading = false): void {
+    if (this.activeMusic?.track === track) return;
+    for (let i = 0; i < this.fadingMusic.length; i++) {
+      if (this.fadingMusic[i].track === track) {
+        this.fadingMusic[i].releaseOnStop = true;
+        if (!forceIfFading) return;
+      }
+    }
+    this.musicLoadGen[track] += 1;
+    delete this.musicBuffers[track];
+    delete this.musicLoadPromises[track];
+    const idx = this.musicBufferOrder.indexOf(track);
+    if (idx !== -1) {
+      this.musicBufferOrder.splice(idx, 1);
+    }
+  }
+
+  private enforceMusicBufferLimit(keepTrack?: MusicTrack): void {
+    while (this.musicBufferOrder.length > MUSIC_MAX_DECODED_BUFFERS) {
+      let evictIndex = -1;
+      for (let i = 0; i < this.musicBufferOrder.length; i++) {
+        const candidate = this.musicBufferOrder[i];
+        if (candidate === keepTrack) continue;
+        if (candidate === this.wantedMusicTrack) continue;
+        if (this.isTrackInUse(candidate)) continue;
+        evictIndex = i;
+        break;
+      }
+      if (evictIndex === -1) break;
+      const evictTrack = this.musicBufferOrder[evictIndex];
+      this.musicBufferOrder.splice(evictIndex, 1);
+      this.musicLoadGen[evictTrack] += 1;
+      delete this.musicBuffers[evictTrack];
+      delete this.musicLoadPromises[evictTrack];
+    }
+  }
+
+  private loadMusicBuffer(ctx: AudioContext, track: MusicTrack): Promise<AudioBuffer | null> {
+    const cached = this.musicBuffers[track];
+    if (cached) {
+      this.touchBufferOrder(track);
+      return Promise.resolve(cached);
+    }
+    const existing = this.musicLoadPromises[track];
+    if (existing) {
+      return existing;
+    }
+    if (typeof fetch !== 'function') {
+      return Promise.resolve(null);
+    }
+    const gen = this.musicLoadGen[track];
+    this.onPerfMarker?.('audioFetch');
+    const promise = fetch(MUSIC_URLS[track])
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((raw) => {
+        if (!raw || gen !== this.musicLoadGen[track]) return null;
+        this.onPerfMarker?.('decodeAudioData');
+        return ctx.decodeAudioData(raw.slice(0));
+      })
+      .then((decoded) => {
+        if (gen !== this.musicLoadGen[track]) return null;
+        if (decoded) {
+          this.musicBuffers[track] = decoded;
+          this.touchBufferOrder(track);
+          this.enforceMusicBufferLimit(track);
+          return decoded;
+        }
+        delete this.musicLoadPromises[track];
+        return null;
+      })
+      .catch(() => {
+        if (gen === this.musicLoadGen[track]) {
+          delete this.musicLoadPromises[track];
+        }
+        return null;
+      });
+    this.musicLoadPromises[track] = promise;
+    return promise;
+  }
+
+  private clearSlotStopTimer(slot: MusicSlot): void {
+    if (slot.stopTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(slot.stopTimer);
+    }
+    slot.stopTimer = null;
+  }
+
+  private teardownMusicSlot(slot: MusicSlot): void {
+    this.clearSlotStopTimer(slot);
+    if (this.activeMusic === slot) {
+      this.activeMusic = null;
+    }
+    const fadeIdx = this.fadingMusic.indexOf(slot);
+    if (fadeIdx !== -1) {
+      this.fadingMusic.splice(fadeIdx, 1);
+    }
+    try {
+      slot.source.stop();
+    } catch {
+      // Ignore if already stopped
+    }
+    try {
+      slot.source.disconnect();
+    } catch {
+      // Ignore disconnect error
+    }
+    try {
+      slot.envGain.disconnect();
+    } catch {
+      // Ignore disconnect error
+    }
+    if (slot.releaseOnStop && slot.track !== this.wantedMusicTrack) {
+      this.releaseTrackBuffer(slot.track);
+    }
+  }
+
+  private fadeOutSlot(slot: MusicSlot, fadeSec: number, releaseOnStop: boolean): void {
+    this.clearSlotStopTimer(slot);
+    slot.releaseOnStop = slot.releaseOnStop || releaseOnStop;
+    if (this.activeMusic === slot) {
+      this.activeMusic = null;
+    }
+    if (this.fadingMusic.indexOf(slot) === -1) {
+      this.fadingMusic.push(slot);
+    }
+
+    const ctx = this.ctx;
+    if (ctx && fadeSec > 0 && ctx.state === 'running') {
+      const now = ctx.currentTime;
+      const env = slot.envGain;
+      env.gain.cancelScheduledValues(now);
+      env.gain.setValueAtTime(env.gain.value, now);
+      env.gain.linearRampToValueAtTime(0, now + fadeSec);
+      slot.stopTimer = window.setTimeout(() => {
+        slot.stopTimer = null;
+        this.teardownMusicSlot(slot);
+      }, Math.ceil(fadeSec * 1000) + 40);
+    } else {
+      this.teardownMusicSlot(slot);
+    }
+  }
+
+  private startMusicSlot(track: MusicTrack, buffer: AudioBuffer, fadeInSec: number): void {
+    const ctx = this.ctx;
+    const inputNode = this.getMusicInputNode();
+    if (!ctx || !inputNode || ctx.state !== 'running') return;
+
+    // Crossfade out the previous active track (if any) and release its buffer afterward
+    if (this.activeMusic && this.activeMusic.track !== track) {
+      const crossSec = fadeInSec > 0 ? MUSIC_CROSSFADE_SEC : 0;
+      this.fadeOutSlot(this.activeMusic, crossSec, true);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+
+    const env = ctx.createGain();
+    const now = ctx.currentTime;
+    if (fadeInSec > 0) {
+      env.gain.setValueAtTime(0, now);
+      env.gain.linearRampToValueAtTime(1, now + fadeInSec);
+    } else {
+      env.gain.setValueAtTime(1, now);
+    }
+
+    src.connect(env);
+    env.connect(inputNode);
+    src.start(now);
+
+    this.activeMusic = {
+      track,
+      source: src,
+      envGain: env,
+      stopTimer: null,
+      releaseOnStop: false,
+    };
+
+    // Keep at most 2 buffers in memory; release non-active tracks when returning to menu
+    if (track === 'menu') {
+      this.releaseTrackBuffer('battle');
+      this.releaseTrackBuffer('boss');
+    } else {
+      this.enforceMusicBufferLimit(track);
+    }
+  }
+
+  private tryStartMusicPlayback(fadeSec: number): void {
+    const track = this.wantedMusicTrack;
+    if (!track) return;
+    if (this.muted || this.temporaryMuted || this.settings.master <= 0.001) return;
+    const ctx = this.ctx;
+    const inputNode = this.getMusicInputNode();
+    if (!ctx || !inputNode || ctx.state !== 'running') return;
+
+    // Already playing this track as active
+    if (this.activeMusic && this.activeMusic.track === track) {
+      if (this.activeMusic.stopTimer !== null) {
+        this.clearSlotStopTimer(this.activeMusic);
+        this.activeMusic.releaseOnStop = false;
+        const now = ctx.currentTime;
+        const env = this.activeMusic.envGain;
+        env.gain.cancelScheduledValues(now);
+        env.gain.setValueAtTime(env.gain.value, now);
+        env.gain.linearRampToValueAtTime(1, now + Math.max(0.2, fadeSec));
+      }
+      return;
+    }
+
+    // If this track is currently fading out, seamlessly bring it back to active
+    const fadingIdx = this.fadingMusic.findIndex((s) => s.track === track);
+    if (fadingIdx !== -1) {
+      const slot = this.fadingMusic.splice(fadingIdx, 1)[0];
+      this.clearSlotStopTimer(slot);
+      slot.releaseOnStop = false;
+      const crossSec = fadeSec > 0 ? MUSIC_CROSSFADE_SEC : 0;
+      if (this.activeMusic) {
+        this.fadeOutSlot(this.activeMusic, crossSec, true);
+      }
+      this.activeMusic = slot;
+      const now = ctx.currentTime;
+      slot.envGain.gain.cancelScheduledValues(now);
+      slot.envGain.gain.setValueAtTime(slot.envGain.gain.value, now);
+      slot.envGain.gain.linearRampToValueAtTime(1, now + Math.max(0.2, fadeSec));
+      return;
+    }
+
+    if (this.startingMusicTrack === track) return;
+    this.startingMusicTrack = track;
+    const reqGen = this.musicPlayRequestGen;
+    const loadGen = this.musicLoadGen[track];
+
+    // Fast path when buffer is already decoded/preloaded: avoid microtask delay
+    const cached = this.musicBuffers[track];
+    if (cached) {
+      this.startingMusicTrack = null;
+      this.touchBufferOrder(track);
+      const effectiveFade = this.activeMusic ? MUSIC_CROSSFADE_SEC : fadeSec;
+      this.startMusicSlot(track, cached, effectiveFade);
+      return;
+    }
+
+    void this.loadMusicBuffer(ctx, track).then((buffer) => {
+      if (this.startingMusicTrack === track && reqGen === this.musicPlayRequestGen) {
+        this.startingMusicTrack = null;
+      }
+      if (reqGen !== this.musicPlayRequestGen || loadGen !== this.musicLoadGen[track]) return;
+      if (!buffer || this.wantedMusicTrack !== track) return;
+      if (this.activeMusic?.track === track) return;
+      if (this.muted || this.temporaryMuted || this.settings.master <= 0.001) return;
+      if (!this.ctx || !this.getMusicInputNode() || this.ctx.state !== 'running') return;
+
+      const effectiveFade = this.activeMusic ? MUSIC_CROSSFADE_SEC : fadeSec;
+      this.startMusicSlot(track, buffer, effectiveFade);
+    });
+  }
+
+  public preloadMusic(track: MusicTrack): void {
+    if (this.muted || this.temporaryMuted || this.settings.master <= 0.001) return;
+    if (!this.ctx) return;
+    void this.loadMusicBuffer(this.ctx, track);
+  }
+
+  public playMusic(track: MusicTrack, fadeSec = 1.0): void {
+    if (this.wantedMusicTrack === track) {
+      if (this.activeMusic?.track === track || this.startingMusicTrack === track) {
+        return;
+      }
+      if (!this.ctx || this.ctx.state !== 'running') {
+        return;
+      }
+      this.wantedMusicFadeSec = fadeSec;
+      this.tryStartMusicPlayback(fadeSec);
+      return;
+    }
+
+    this.wantedMusicTrack = track;
+    this.wantedMusicFadeSec = fadeSec;
+    this.musicPlayRequestGen += 1;
+    this.startingMusicTrack = null;
+
+    if (track === 'menu') {
+      this.releaseTrackBuffer('battle');
+      this.releaseTrackBuffer('boss');
+    }
+
+    // Never force-create/resume an AudioContext before user gesture; wait for unlock()/resume()
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    this.tryStartMusicPlayback(fadeSec);
+  }
+
+  public stopMusic(fadeSec = 0.6, releaseTracks = false): void {
+    this.wantedMusicTrack = null;
+    this.musicPlayRequestGen += 1;
+    this.startingMusicTrack = null;
+
+    if (this.activeMusic) {
+      this.fadeOutSlot(this.activeMusic, fadeSec, releaseTracks);
+    }
+    if (releaseTracks) {
+      for (let i = 0; i < this.fadingMusic.length; i++) {
+        this.fadingMusic[i].releaseOnStop = true;
+      }
+      this.releaseTrackBuffer('menu');
+      this.releaseTrackBuffer('battle');
+      this.releaseTrackBuffer('boss');
+    }
+  }
+
+  public startMenuMusic(): void {
+    this.playMusic('menu', MENU_MUSIC_FADE_IN_SEC);
+  }
+
+  public stopMenuMusic(fadeSec = 0.6, releaseBuffer = false): void {
+    if (this.wantedMusicTrack === 'menu') {
+      this.wantedMusicTrack = null;
+      this.musicPlayRequestGen += 1;
+      this.startingMusicTrack = null;
+    }
+    if (this.activeMusic?.track === 'menu') {
+      this.fadeOutSlot(this.activeMusic, fadeSec, releaseBuffer);
+    }
+    if (releaseBuffer) {
+      this.releaseTrackBuffer('menu');
+    }
+  }
+
+  public setMusicPaused(paused: boolean): void {
+    if (this.musicPaused === paused) return;
+    this.musicPaused = paused;
+    const ctx = this.ctx;
+    if (!ctx || !this.musicFilter || !this.musicModGain) return;
+    const now = ctx.currentTime;
+    const dur = paused ? 0.2 : 0.3;
+    const targetFreq = paused ? MUSIC_PAUSED_FREQ_HZ : MUSIC_NORMAL_FREQ_HZ;
+    const targetGain = this.getMusicModTarget();
+
+    this.musicFilter.frequency.cancelScheduledValues(now);
+    this.musicFilter.frequency.setValueAtTime(this.musicFilter.frequency.value, now);
+    this.musicFilter.frequency.linearRampToValueAtTime(targetFreq, now + dur);
+
+    this.musicModGain.gain.cancelScheduledValues(now);
+    this.musicModGain.gain.setValueAtTime(this.musicModGain.gain.value, now);
+    this.musicModGain.gain.linearRampToValueAtTime(targetGain, now + dur);
+  }
+
+  public setMusicUpgradeLow(low: boolean): void {
+    if (this.musicUpgradeLow === low) return;
+    this.musicUpgradeLow = low;
+    const ctx = this.ctx;
+    if (!ctx || !this.musicModGain) return;
+    const now = ctx.currentTime;
+    const dur = low ? 0.4 : 0.5;
+    const targetGain = this.getMusicModTarget();
+
+    this.musicModGain.gain.cancelScheduledValues(now);
+    this.musicModGain.gain.setValueAtTime(this.musicModGain.gain.value, now);
+    this.musicModGain.gain.linearRampToValueAtTime(targetGain, now + dur);
+  }
+
+  public duckMusic(factor = MUSIC_DUCK_GAIN, durationSec = MUSIC_DUCK_DURATION_SEC): void {
+    if (this.musicDuckTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.musicDuckTimer);
+      this.musicDuckTimer = null;
+    }
+    const ctx = this.ctx;
+    const duckGain = this.musicDuckGain;
+    if (!ctx || !duckGain || ctx.state !== 'running') return;
+    if (this.muted || this.temporaryMuted || this.settings.master <= 0.001) return;
+
+    const now = ctx.currentTime;
+    const safeFactor = clamp01(factor, MUSIC_DUCK_GAIN);
+    duckGain.gain.cancelScheduledValues(now);
+    duckGain.gain.setValueAtTime(duckGain.gain.value, now);
+    duckGain.gain.linearRampToValueAtTime(safeFactor, now + 0.2);
+
+    this.musicDuckTimer = window.setTimeout(() => {
+      this.musicDuckTimer = null;
+      if (!this.ctx || !this.musicDuckGain) return;
+      const t = this.ctx.currentTime;
+      this.musicDuckGain.gain.cancelScheduledValues(t);
+      this.musicDuckGain.gain.setValueAtTime(this.musicDuckGain.gain.value, t);
+      this.musicDuckGain.gain.linearRampToValueAtTime(1, t + 0.6);
+    }, Math.max(200, Math.round(durationSec * 1000)));
+  }
+
   public unlock(): void {
-    this.ensureContext();
+    const ctx = this.ensureContext();
+    if (ctx && ctx.state === 'running' && this.wantedMusicTrack) {
+      this.tryStartMusicPlayback(this.wantedMusicFadeSec);
+    }
   }
 
   public async suspend(): Promise<void> {
     this.stopWarningVoice();
-    this.stopPauseHum();
+    this.stopPauseHumOscillators();
     this.silenceSfxPools();
     if (this.ctx && this.ctx.state === 'running') {
       try {
@@ -613,6 +1115,9 @@ export class GameAudio {
       } catch {
         // Ignore resume error
       }
+    }
+    if (this.ctx && this.ctx.state === 'running' && this.wantedMusicTrack) {
+      this.tryStartMusicPlayback(this.wantedMusicFadeSec);
     }
   }
 
@@ -1002,7 +1507,7 @@ export class GameAudio {
     chime.stop(now + 0.5);
   }
 
-  private playVoiceClip(key: 'hullLow' | 'hullCritical', volume: number): boolean {
+  private playVoiceClip(key: 'hullCritical', volume: number): boolean {
     const ctx = this.ensureContext();
     if (!ctx) return false;
     const buffer = this.voiceBuffers[key];
@@ -1029,17 +1534,16 @@ export class GameAudio {
     return true;
   }
 
-  public playWarningVoice(critical = false): void {
+  public playWarningVoice(_critical = true, isRepeat = false): void {
     if (this.muted) return;
 
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // 1. Subtle low hull alert pulse before the voice line
-    const notes = critical ? CRITICAL_WARN_NOTES : LOW_WARN_NOTES;
-    for (let idx = 0; idx < notes.length; idx++) {
-      const freq = notes[idx];
+    // 1. Subtle critical hull alert pulse before the voice line
+    for (let idx = 0; idx < CRITICAL_WARN_NOTES.length; idx++) {
+      const freq = CRITICAL_WARN_NOTES[idx];
       const start = now + idx * 0.16;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -1061,14 +1565,17 @@ export class GameAudio {
       osc.stop(start + 0.15);
     }
 
-    // 2. Play the hull warning voice clip
-    const clipKey = critical ? 'hullCritical' : 'hullLow';
-    const played = this.playVoiceClip(clipKey, 0.96);
+    // 2. Play the critical hull warning voice clip and duck music smoothly
+    this.duckMusic(
+      isRepeat ? MUSIC_REPEAT_DUCK_GAIN : MUSIC_DUCK_GAIN,
+      MUSIC_DUCK_DURATION_SEC
+    );
+    const played = this.playVoiceClip('hullCritical', 0.96);
     if (!played) {
       // If still decoding on very first trigger, retry briefly
       window.setTimeout(() => {
         if (!this.muted) {
-          this.playVoiceClip(clipKey, 0.96);
+          this.playVoiceClip('hullCritical', 0.96);
         }
       }, 320);
     }
@@ -1205,6 +1712,48 @@ export class GameAudio {
     });
   }
 
+  public playHangarEquip(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+
+    // 1. Crisp metallic docking latch transient
+    const latch = ctx.createOscillator();
+    const latchGain = ctx.createGain();
+    latch.type = 'triangle';
+    latch.frequency.setValueAtTime(620, now);
+    latch.frequency.exponentialRampToValueAtTime(240, now + 0.045);
+    latchGain.gain.setValueAtTime(0.001, now);
+    latchGain.gain.linearRampToValueAtTime(0.08, now + 0.008);
+    latchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    latch.connect(latchGain);
+    if (this.uiClickBpFilter) {
+      latchGain.connect(this.uiClickBpFilter);
+    } else {
+      latchGain.connect(this.getBus('ui'));
+    }
+    latch.start(now);
+    latch.stop(now + 0.06);
+
+    // 2. Ascending brass/crystal confirmation fifth
+    const notes = [523.25, 783.99];
+    for (let i = 0; i < notes.length; i++) {
+      const start = now + 0.03 + i * 0.065;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(notes[i], start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(i === 0 ? 0.06 : 0.05, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.28);
+      osc.connect(gain);
+      gain.connect(this.getBus('ui'));
+      osc.start(start);
+      osc.stop(start + 0.3);
+    }
+  }
+
   public playPauseTransition(opening: boolean): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -1233,6 +1782,7 @@ export class GameAudio {
   }
 
   public startPauseHum(): void {
+    this.setMusicPaused(true);
     if (this.muted || this.pauseHum) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -1278,7 +1828,7 @@ export class GameAudio {
     this.pauseHum = { osc1, osc2, lfo, masterGain };
   }
 
-  public stopPauseHum(): void {
+  private stopPauseHumOscillators(): void {
     if (!this.pauseHum) return;
     const { osc1, osc2, lfo, masterGain } = this.pauseHum;
     this.pauseHum = null;
@@ -1296,6 +1846,11 @@ export class GameAudio {
         // Ignore already stopped oscillators
       }
     }
+  }
+
+  public stopPauseHum(): void {
+    this.setMusicPaused(false);
+    this.stopPauseHumOscillators();
   }
 
   public playGameOver(): void {

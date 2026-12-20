@@ -1,5 +1,5 @@
 import type { Lang } from '../i18n';
-import type { EffectiveQuality, FpsLimit } from './types';
+import type { BossKind, EffectiveQuality, FpsLimit, ShipId } from './types';
 
 export const BENCHMARK_SEED = 12345;
 export const BENCHMARK_WARMUP_SEC = 5;
@@ -7,6 +7,67 @@ export const BENCHMARK_COMMON_END_SEC = 30;
 export const BENCHMARK_MINIBOSS_END_SEC = 50;
 export const BENCHMARK_TOTAL_SEC = 75;
 export const BENCHMARK_MEASURED_SEC = BENCHMARK_TOTAL_SEC - BENCHMARK_WARMUP_SEC;
+
+export const BENCHMARK_SHIP_SEQUENCE: readonly ShipId[] = [
+  'SOLARIS',
+  'VESPA',
+  'BASTILHA',
+  'PRISMA',
+] as const;
+
+export const BENCHMARK_MINIBOSS_SEQUENCE: ReadonlyArray<{
+  readonly wave: number;
+  readonly kind: BossKind;
+  readonly shipId: ShipId;
+}> = [
+  { wave: 5, kind: 'SENTINEL', shipId: 'SOLARIS' },
+  { wave: 15, kind: 'REAPER', shipId: 'VESPA' },
+  { wave: 25, kind: 'PRISM_MOTHER', shipId: 'PRISMA' },
+] as const;
+
+export const BENCHMARK_MAINBOSS_SEQUENCE: ReadonlyArray<{
+  readonly wave: number;
+  readonly kind: BossKind;
+  readonly shipId: ShipId;
+}> = [
+  { wave: 10, kind: 'DREADNOUGHT', shipId: 'BASTILHA' },
+  { wave: 20, kind: 'HYDRA', shipId: 'VESPA' },
+  { wave: 30, kind: 'ECLIPSE', shipId: 'PRISMA' },
+] as const;
+
+export const BENCHMARK_BOSS_LIST: readonly BossKind[] = [
+  'SENTINEL',
+  'REAPER',
+  'PRISM_MOTHER',
+  'DREADNOUGHT',
+  'HYDRA',
+  'ECLIPSE',
+] as const;
+
+export const BENCHMARK_BOSS_TO_CODE: Record<BossKind, number> = {
+  SENTINEL: 1,
+  REAPER: 2,
+  PRISM_MOTHER: 3,
+  DREADNOUGHT: 4,
+  HYDRA: 5,
+  ECLIPSE: 6,
+};
+
+export const BENCHMARK_BOSS_DISPLAY_NAMES: Record<BossKind, { pt: string; en: string }> = {
+  SENTINEL: { pt: 'Sentinela', en: 'Sentinel' },
+  REAPER: { pt: 'Ceifador', en: 'Reaper' },
+  PRISM_MOTHER: { pt: 'Mãe Prisma', en: 'Prism Mother' },
+  DREADNOUGHT: { pt: 'Couraçado', en: 'Dreadnought' },
+  HYDRA: { pt: 'Hidra', en: 'Hydra' },
+  ECLIPSE: { pt: 'Eclipse', en: 'Eclipse' },
+};
+
+export const BENCHMARK_SHIP_DISPLAY_NAMES: Record<ShipId, string> = {
+  SOLARIS: 'Solaris',
+  VESPA: 'Vespa',
+  BASTILHA: 'Bastilha',
+  PRISMA: 'Prisma',
+};
 export const BENCHMARK_HISTORY_KEY = 'solaris_benchmark_history_v1';
 export const BENCHMARK_ISOLATION_SCENE_SEC = 10;
 export const BENCHMARK_ISOLATION_SCENES = [
@@ -159,6 +220,8 @@ export interface BenchmarkProgress {
   totalSec: number;
   inWarmup: boolean;
   phase: 'warmup' | BenchmarkPhaseId;
+  shipId?: ShipId;
+  bossKind?: BossKind | null;
 }
 
 export interface BenchmarkPhaseStats {
@@ -209,6 +272,8 @@ export interface BenchmarkPassResult {
     miniboss: BenchmarkPhaseStats;
     boss: BenchmarkPhaseStats;
   };
+  bossBreakdown?: Partial<Record<BossKind, BenchmarkPhaseStats>>;
+  shipsTested?: ShipId[];
   peakEntities: {
     bullets: number;
     enemies: number;
@@ -454,6 +519,7 @@ export class BenchmarkRecorder {
   public readonly updateMs = new Float32Array(BENCHMARK_CAPACITY);
   public readonly renderMs = new Float32Array(BENCHMARK_CAPACITY);
   public readonly phaseCode = new Uint8Array(BENCHMARK_CAPACITY);
+  public readonly bossCode = new Uint8Array(BENCHMARK_CAPACITY);
   public readonly causeId = new Uint8Array(BENCHMARK_CAPACITY);
 
   public count = 0;
@@ -485,7 +551,8 @@ export class BenchmarkRecorder {
     bulletsCount: number,
     enemiesCount: number,
     particlesCount: number,
-    sparksCount: number
+    sparksCount: number,
+    bossCode = 0
   ): void {
     const idx = this.count;
     if (idx < BENCHMARK_CAPACITY) {
@@ -493,6 +560,7 @@ export class BenchmarkRecorder {
       this.updateMs[idx] = updMs;
       this.renderMs[idx] = renMs;
       this.phaseCode[idx] = phase;
+      this.bossCode[idx] = bossCode;
       this.causeId[idx] = BENCHMARK_CAUSE_TO_ID[causeLabel] ?? 0;
       this.count = idx + 1;
     }
@@ -556,12 +624,16 @@ export class BenchmarkRecorder {
     const phaseCounts = [0, 0, 0];
     const phaseSums = [0, 0, 0];
     const phaseWorst = [0, 0, 0];
+    const bossCounts = [0, 0, 0, 0, 0, 0, 0];
+    const bossSums = [0, 0, 0, 0, 0, 0, 0];
+    const bossWorst = [0, 0, 0, 0, 0, 0, 0];
 
     for (let i = 0; i < n; i++) {
       const f = this.frameDeltaMs[i];
       const u = this.updateMs[i];
       const r = this.renderMs[i];
       const p = this.phaseCode[i];
+      const bc = this.bossCode[i];
       if (f > 33) over33++;
       if (f > 50) over50++;
       if (f > 100) over100++;
@@ -575,6 +647,11 @@ export class BenchmarkRecorder {
         phaseCounts[p]++;
         phaseSums[p] += f;
         if (f > phaseWorst[p]) phaseWorst[p] = f;
+      }
+      if (bc >= 1 && bc <= 6) {
+        bossCounts[bc]++;
+        bossSums[bc] += f;
+        if (f > bossWorst[bc]) bossWorst[bc] = f;
       }
     }
 
@@ -623,6 +700,22 @@ export class BenchmarkRecorder {
       worstFrameMs: round1(phaseWorst[idx]),
     });
 
+    const bossBreakdown: Partial<Record<BossKind, BenchmarkPhaseStats>> = {};
+    let hasBossBreakdown = false;
+    for (let b = 0; b < BENCHMARK_BOSS_LIST.length; b++) {
+      const code = b + 1;
+      if (bossCounts[code] > 0) {
+        hasBossBreakdown = true;
+        const kind = BENCHMARK_BOSS_LIST[b];
+        bossBreakdown[kind] = {
+          phase: b < 3 ? 'miniboss' : 'boss',
+          sampleCount: bossCounts[code],
+          avgFps: bossSums[code] > 0 ? round1((bossCounts[code] * 1000) / bossSums[code]) : 0,
+          worstFrameMs: round1(bossWorst[code]),
+        };
+      }
+    }
+
     return {
       quality: meta.quality,
       durationMeasuredSec: round1(this.totalMeasuredMs / 1000),
@@ -648,6 +741,8 @@ export class BenchmarkRecorder {
         miniboss: makePhaseStats(1, 'miniboss'),
         boss: makePhaseStats(2, 'boss'),
       },
+      bossBreakdown: hasBossBreakdown ? bossBreakdown : undefined,
+      shipsTested: [...BENCHMARK_SHIP_SEQUENCE],
       peakEntities: {
         bullets: this.maxBullets,
         enemies: this.maxEnemies,
@@ -792,6 +887,29 @@ export function formatBenchmarkClipboardText(report: BenchmarkRunReport, lang: L
     lines.push(
       `${isPt ? 'Fase Boss (50-75s)' : 'Boss Phase (50-75s)'}: ${res.phases.boss.avgFps} FPS (${isPt ? 'pior' : 'worst'} ${res.phases.boss.worstFrameMs} ms)`
     );
+    if (res.shipsTested && res.shipsTested.length > 0) {
+      lines.push(
+        `${isPt ? 'Naves testadas' : 'Ships tested'}: ${res.shipsTested.map((s) => BENCHMARK_SHIP_DISPLAY_NAMES[s]).join(', ')}`
+      );
+    }
+    if (res.bossBreakdown) {
+      const miniParts: string[] = [];
+      const mainParts: string[] = [];
+      for (const kind of BENCHMARK_BOSS_LIST) {
+        const entry = res.bossBreakdown[kind];
+        if (!entry) continue;
+        const label = BENCHMARK_BOSS_DISPLAY_NAMES[kind][isPt ? 'pt' : 'en'];
+        const part = `${label} ${entry.avgFps} FPS (${entry.worstFrameMs} ms)`;
+        if (entry.phase === 'miniboss') miniParts.push(part);
+        else mainParts.push(part);
+      }
+      if (miniParts.length > 0) {
+        lines.push(`${isPt ? 'Mini-Chefes' : 'Mini-Bosses'}: ${miniParts.join(' | ')}`);
+      }
+      if (mainParts.length > 0) {
+        lines.push(`Bosses: ${mainParts.join(' | ')}`);
+      }
+    }
     lines.push(
       `${isPt ? 'Pico de entidades' : 'Peak entities'}: ${res.peakEntities.bullets} ${isPt ? 'balas' : 'bullets'}, ${res.peakEntities.enemies} ${isPt ? 'inimigos' : 'enemies'}, ${res.peakEntities.particles} ${isPt ? 'partículas' : 'particles'}, ${res.peakEntities.sparks} ${isPt ? 'faíscas' : 'sparks'}`
     );

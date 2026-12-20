@@ -133,7 +133,7 @@ function GameOverSummaryInner({
         </div>
 
         {/* Core metrics grid */}
-        <div className="mt-3 grid grid-cols-5 gap-1.5 sm:gap-2 text-center">
+        <div className="mt-3 grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2 text-center">
           <div
             className="animate-summary-stat rounded-md border border-[#E8B84B]/16 bg-[#0B1320]/70 px-1.5 py-2"
             style={{ animationDelay: '130ms' }}
@@ -176,6 +176,17 @@ function GameOverSummaryInner({
             </div>
             <div className="mt-0.5 font-mono text-xs sm:text-sm font-semibold text-[#7AE4FF] tabular-nums">
               x{summary.maxCombo}
+            </div>
+          </div>
+          <div
+            className="animate-summary-stat rounded-md border border-[#E8B84B]/16 bg-[#0B1320]/70 px-1.5 py-2"
+            style={{ animationDelay: '270ms' }}
+          >
+            <div className="text-[9px] sm:text-[10px] text-[#F4EFE6]/55 truncate">
+              {t('summary.grazes')}
+            </div>
+            <div className="mt-0.5 font-mono text-xs sm:text-sm font-semibold text-[#7AE4FF] tabular-nums">
+              {summary.grazes.toLocaleString(numberLocale)}
             </div>
           </div>
           <div

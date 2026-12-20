@@ -90,8 +90,10 @@ import {
   DEFAULT_KEYBOARD_CONTROL_SETTINGS,
   DEFAULT_MOBILE_CONTROL_SETTINGS,
   HangarUnlockToast,
+  ShieldColorId,
   ShipId,
   SkinId,
+  ThrusterColorId,
   EffectiveQuality,
   FpsLimit,
   FpsSample,
@@ -809,7 +811,7 @@ export default function App() {
   }, []);
 
   const handleTestVoice = useCallback(() => {
-    audioRef.current?.playWarningVoice(false);
+    audioRef.current?.playWarningVoice(true);
   }, []);
 
   const handleResetSettings = useCallback(() => {
@@ -1276,7 +1278,7 @@ export default function App() {
   const diagDisableDamageFx =
     benchmarkView === 'running' && Boolean(diagnosticProgress?.disableDamageFx);
   const warningActive =
-    isPlaying && !diagHideHud && !diagDisableDamageFx && hud.hp > 0 && hud.hp <= 2;
+    isPlaying && !diagHideHud && !diagDisableDamageFx && hud.hp === 1;
 
   // Astrolabic pause transition & subtle continuous pause hum (suppressed while tutorial overlay is open)
   const prevPausedRef = useRef(false);
@@ -1317,7 +1319,7 @@ export default function App() {
     }
   }, [needsLandscape, showSettings, showTutorial]);
 
-  // Periodic deep male ship-computer "Warning" voice while HP <= 2 until death, repair, pause, or mute
+  // Periodic deep male ship-computer "Warning" voice while HP === 1 (critical hull) until death, repair, pause, or mute
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -1327,18 +1329,16 @@ export default function App() {
       return;
     }
 
-    const isCritical = hud.hp === 1;
-    audio.playWarningVoice(isCritical);
-    const intervalMs = isCritical ? 3800 : 4200;
+    audio.playWarningVoice(true, false);
     const id = window.setInterval(() => {
-      audioRef.current?.playWarningVoice(isCritical);
-    }, intervalMs);
+      audioRef.current?.playWarningVoice(true, true);
+    }, 5800);
 
     return () => {
       window.clearInterval(id);
       audioRef.current?.stopWarningVoice();
     };
-  }, [warningActive, muted, hud.hp]);
+  }, [warningActive, muted]);
 
   const { mobileControls, keyboardControls, hudScale } = gameplaySettings;
   const moveSideCap =
@@ -1454,6 +1454,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  audioRef.current?.playUiClick('secondary');
                   const eng = engineRef.current;
                   setHangarData(eng ? eng.getHangarData() : loadHangarData());
                   setShowHangar(true);
@@ -1570,7 +1571,6 @@ export default function App() {
                 overdriveActive={hud.overdriveActive}
                 overdriveRatio={hud.overdriveRatio}
                 warningActive={warningActive}
-                isCriticalHp={hud.hp === 1}
                 shipId={hud.shipId}
                 hudScale={hudScale}
               />
@@ -1585,6 +1585,7 @@ export default function App() {
                   repairPulseId={hud.repairPulseId}
                   hullHealProgress={hud.hullHealProgress}
                   bastilhaShieldActive={hud.bastilhaShieldActive}
+                  shieldColor={hangarData.shieldColor}
                   hudScale={hudScale}
                 />
 
@@ -1847,6 +1848,7 @@ export default function App() {
                 damageTaken: 0,
                 sparksCollected: 0,
                 dashesUsed: 0,
+                grazes: 0,
                 shotsFired: 0,
                 shotsHit: 0,
                 accuracyPct: 0,
@@ -1940,6 +1942,7 @@ export default function App() {
             onCaptureKeyChange={handleCaptureKeyChange}
             onOpenBenchmark={handleOpenBenchmark}
             onOpenHangar={() => {
+              audioRef.current?.playUiClick('secondary');
               const eng = engineRef.current;
               setHangarData(eng ? eng.getHangarData() : loadHangarData());
               setShowSettings(false);
@@ -1969,7 +1972,23 @@ export default function App() {
                 setHangarData(engineRef.current.getHangarData());
               }
             }}
-            onClose={() => setShowHangar(false)}
+            onEquipShieldColor={(colorId: ShieldColorId) => {
+              if (engineRef.current?.equipShieldColor(colorId)) {
+                setHangarData(engineRef.current.getHangarData());
+              }
+            }}
+            onEquipThrusterColor={(colorId: ThrusterColorId) => {
+              if (engineRef.current?.equipThrusterColor(colorId)) {
+                setHangarData(engineRef.current.getHangarData());
+              }
+            }}
+            onClose={() => {
+              audioRef.current?.playUiClick('tab');
+              setShowHangar(false);
+            }}
+            onHover={playHover}
+            onSelectSound={() => audioRef.current?.playUiClick('tab')}
+            onEquipSound={() => audioRef.current?.playHangarEquip()}
           />
         </Suspense>
       )}

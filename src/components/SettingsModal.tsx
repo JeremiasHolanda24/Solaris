@@ -794,6 +794,15 @@ export function SettingsModal({
                     disabled={muted}
                     onChange={(ui) => onAudioChange({ ui })}
                   />
+                  <SmoothSliderRow
+                    id="audio-music"
+                    label={t('settings.audioMusic')}
+                    sublabel={t('settings.audioMusicSub')}
+                    value={audioSettings.music}
+                    rotated90={rotated90}
+                    disabled={muted}
+                    onChange={(music) => onAudioChange({ music })}
+                  />
                 </div>
               </section>
 

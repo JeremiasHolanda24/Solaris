@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, Gauge, Play, RotateCcw, X } from 'lucide-react';
 import {
+  BENCHMARK_BOSS_DISPLAY_NAMES,
+  BENCHMARK_BOSS_LIST,
   BENCHMARK_DIAGNOSTIC_SCENE_SEC,
   BENCHMARK_ISOLATION_SCENE_SEC,
+  BENCHMARK_SHIP_DISPLAY_NAMES,
   BENCHMARK_TOTAL_SEC,
   BenchmarkGrade,
   BenchmarkPassDelta,
@@ -380,7 +383,13 @@ export function BenchmarkModal({
     const totalSec = p ? p.totalSec : BENCHMARK_TOTAL_SEC;
     const elapsedSec = p ? p.elapsedSec : 0;
     const ratio = Math.max(0, Math.min(1, totalSec > 0 ? elapsedSec / totalSec : 0));
-    const phaseText = p ? t(`bench.phase.${p.phase}`) : t('bench.phase.warmup');
+    const basePhaseText = p ? t(`bench.phase.${p.phase}`) : t('bench.phase.warmup');
+    const bossLabel =
+      p?.bossKind && BENCHMARK_BOSS_DISPLAY_NAMES[p.bossKind]
+        ? BENCHMARK_BOSS_DISPLAY_NAMES[p.bossKind][lang === 'pt' ? 'pt' : 'en']
+        : null;
+    const shipLabel = p?.shipId ? BENCHMARK_SHIP_DISPLAY_NAMES[p.shipId] : null;
+    const phaseText = bossLabel ? `${basePhaseText} (${bossLabel})` : basePhaseText;
     const qText = p ? qualityLabel(p.quality) : qualityLabel(effectiveQuality);
 
     return (
@@ -405,6 +414,14 @@ export function BenchmarkModal({
                   ·
                 </span>
                 <span className="text-[#F4EFE6]/80">{phaseText}</span>
+                {shipLabel && (
+                  <>
+                    <span aria-hidden="true" className="text-[#F4EFE6]/35">
+                      ·
+                    </span>
+                    <span className="text-[#7AE4FF]/90">{shipLabel}</span>
+                  </>
+                )}
               </div>
               <span className="font-mono text-[11px] text-[#E8B84B] tabular-nums whitespace-nowrap">
                 {Math.floor(elapsedSec)}/{totalSec} s
@@ -1228,6 +1245,38 @@ export function BenchmarkModal({
                         </td>
                       ))}
                     </tr>
+                    {report.results.some((res) => res.shipsTested && res.shipsTested.length > 0) && (
+                      <tr>
+                        <td className="py-2 pr-3 font-sans text-[#F4EFE6]/75">{t('bench.shipsTested')}</td>
+                        {report.results.map((res) => (
+                          <td key={res.quality} className="px-2 py-2 font-sans text-[11px] text-[#F4EFE6]/80">
+                            {res.shipsTested
+                              ? res.shipsTested.map((s) => BENCHMARK_SHIP_DISPLAY_NAMES[s]).join(', ')
+                              : '—'}
+                          </td>
+                        ))}
+                      </tr>
+                    )}
+                    {report.results.some((res) => res.bossBreakdown) &&
+                      BENCHMARK_BOSS_LIST.filter((kind) =>
+                        report.results.some((res) => res.bossBreakdown?.[kind])
+                      ).map((kind) => (
+                        <tr key={kind}>
+                          <td className="py-1.5 pr-3 font-sans text-[#F4EFE6]/70">
+                            {BENCHMARK_BOSS_DISPLAY_NAMES[kind][lang === 'pt' ? 'pt' : 'en']}
+                          </td>
+                          {report.results.map((res) => {
+                            const entry = res.bossBreakdown?.[kind];
+                            return (
+                              <td key={res.quality} className="px-2 py-1.5 text-[11px] text-[#F4EFE6]/80">
+                                {entry
+                                  ? `${formatNum(entry.avgFps, 1)} FPS (${formatNum(entry.worstFrameMs, 1)} ms)`
+                                  : '—'}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               </div>
@@ -1361,6 +1410,44 @@ export function BenchmarkModal({
                   </tbody>
                 </table>
               </div>
+
+              {primaryRes.shipsTested && primaryRes.shipsTested.length > 0 && (
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-[#E8B84B]/12 pt-2 text-xs">
+                  <span className="text-[#F4EFE6]/65">{t('bench.shipsTested')}</span>
+                  <span className="font-mono text-[#7AE4FF]/90">
+                    {primaryRes.shipsTested.map((s) => BENCHMARK_SHIP_DISPLAY_NAMES[s]).join(' · ')}
+                  </span>
+                </div>
+              )}
+
+              {primaryRes.bossBreakdown && (
+                <div>
+                  <div className="mb-1.5 text-xs font-semibold text-[#F4EFE6]">
+                    {t('bench.bossBreakdownTitle')}
+                  </div>
+                  <table className="w-full border-collapse text-left text-xs tabular-nums">
+                    <tbody className="divide-y divide-[#E8B84B]/10 font-mono">
+                      {BENCHMARK_BOSS_LIST.map((kind) => {
+                        const entry = primaryRes.bossBreakdown?.[kind];
+                        if (!entry) return null;
+                        return (
+                          <tr key={kind}>
+                            <td className="py-1.5 pr-3 font-sans text-[#F4EFE6]/85">
+                              {BENCHMARK_BOSS_DISPLAY_NAMES[kind][lang === 'pt' ? 'pt' : 'en']}
+                            </td>
+                            <td className="px-2 py-1.5 text-[#F4EFE6]">
+                              {formatNum(entry.avgFps, 1)} FPS
+                            </td>
+                            <td className="pl-2 py-1.5 text-right text-[#F4EFE6]/85">
+                              {formatNum(entry.worstFrameMs, 1)} ms
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 

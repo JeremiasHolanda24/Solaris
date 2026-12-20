@@ -72,6 +72,8 @@ export interface UpgradeRarityCounts {
 
 export type ShipId = 'SOLARIS' | 'VESPA' | 'BASTILHA' | 'PRISMA';
 export type SkinId = 'coral' | 'iceBlue' | 'jade' | 'violet' | 'gold';
+export type ShieldColorId = 'amber' | 'cyan' | 'jade' | 'coral' | 'violet' | 'ivory';
+export type ThrusterColorId = 'skin' | 'amber' | 'cyan' | 'jade' | 'coral' | 'violet' | 'white';
 
 export interface HangarUnlockToast {
   kind: 'ship' | 'skin';
@@ -93,6 +95,7 @@ export interface RunSummaryData {
   damageTaken: number;
   sparksCollected: number;
   dashesUsed: number;
+  grazes: number;
   shotsFired: number;
   shotsHit: number;
   accuracyPct: number;

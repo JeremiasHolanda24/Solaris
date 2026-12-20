@@ -1,14 +1,39 @@
-import type { HangarUnlockToast, ShipId, SkinId } from './types';
+import type {
+  HangarUnlockToast,
+  ShieldColorId,
+  ShipId,
+  SkinId,
+  ThrusterColorId,
+} from './types';
 
 // Hangar persistence & defaults (easy to tune)
 export const HANGAR_STORAGE_KEY = 'solaris_hangar_v1';
 export const HANGAR_SCHEMA_VERSION = 1;
 export const DEFAULT_SHIP_ID: ShipId = 'SOLARIS';
 export const DEFAULT_SKIN_ID: SkinId = 'coral';
+export const DEFAULT_SHIELD_COLOR_ID: ShieldColorId = 'amber';
+export const DEFAULT_THRUSTER_COLOR_ID: ThrusterColorId = 'skin';
 export const MAX_SKIN_CACHE_PAIRS = 5;
 
 export const SHIP_IDS: readonly ShipId[] = ['SOLARIS', 'VESPA', 'BASTILHA', 'PRISMA'] as const;
 export const SKIN_IDS: readonly SkinId[] = ['coral', 'iceBlue', 'jade', 'violet', 'gold'] as const;
+export const SHIELD_COLOR_IDS: readonly ShieldColorId[] = [
+  'amber',
+  'cyan',
+  'jade',
+  'coral',
+  'violet',
+  'ivory',
+] as const;
+export const THRUSTER_COLOR_IDS: readonly ThrusterColorId[] = [
+  'skin',
+  'amber',
+  'cyan',
+  'jade',
+  'coral',
+  'violet',
+  'white',
+] as const;
 
 export interface ShipStats {
   maxHp: number;
@@ -182,10 +207,117 @@ export const SKIN_DEFS: Record<SkinId, SkinDef> = {
   },
 };
 
+export interface ShieldColorDef {
+  id: ShieldColorId;
+  fill: string;
+  stroke: string;
+  swatchHex: string;
+  badgeColor: string;
+}
+
+export const SHIELD_COLOR_DEFS: Record<ShieldColorId, ShieldColorDef> = {
+  amber: {
+    id: 'amber',
+    fill: '#E8B84B',
+    stroke: '#F4EFE6',
+    swatchHex: '#E8B84B',
+    badgeColor: '#7AE4FF',
+  },
+  cyan: {
+    id: 'cyan',
+    fill: '#5CE1FF',
+    stroke: '#E0F8FF',
+    swatchHex: '#5CE1FF',
+    badgeColor: '#5CE1FF',
+  },
+  jade: {
+    id: 'jade',
+    fill: '#3EC190',
+    stroke: '#D2F8E8',
+    swatchHex: '#3EC190',
+    badgeColor: '#52E0A8',
+  },
+  coral: {
+    id: 'coral',
+    fill: '#E86F5A',
+    stroke: '#FFDCD4',
+    swatchHex: '#E86F5A',
+    badgeColor: '#FF947D',
+  },
+  violet: {
+    id: 'violet',
+    fill: '#B684FF',
+    stroke: '#EDE0FF',
+    swatchHex: '#B684FF',
+    badgeColor: '#C89EFF',
+  },
+  ivory: {
+    id: 'ivory',
+    fill: '#F4EFE6',
+    stroke: '#FFFFFF',
+    swatchHex: '#F4EFE6',
+    badgeColor: '#E8B84B',
+  },
+};
+
+export interface ThrusterColorDef {
+  id: ThrusterColorId;
+  swatchHex: string;
+  coreColor: string | null; // null = follow active skin trailColor
+  glowColor: string | null; // null = follow active skin comboGlowColor
+}
+
+export const THRUSTER_COLOR_DEFS: Record<ThrusterColorId, ThrusterColorDef> = {
+  skin: {
+    id: 'skin',
+    swatchHex: 'linear-gradient(135deg, #E86F5A 0%, #63D2FF 50%, #E8B84B 100%)',
+    coreColor: null,
+    glowColor: null,
+  },
+  amber: {
+    id: 'amber',
+    swatchHex: '#E8B84B',
+    coreColor: '#E8B84B',
+    glowColor: '#FFD56B',
+  },
+  cyan: {
+    id: 'cyan',
+    swatchHex: '#5CE1FF',
+    coreColor: '#5CE1FF',
+    glowColor: '#A8F0FF',
+  },
+  jade: {
+    id: 'jade',
+    swatchHex: '#3EC190',
+    coreColor: '#3EC190',
+    glowColor: '#7AEAC0',
+  },
+  coral: {
+    id: 'coral',
+    swatchHex: '#E86F5A',
+    coreColor: '#E86F5A',
+    glowColor: '#FF9E8A',
+  },
+  violet: {
+    id: 'violet',
+    swatchHex: '#B684FF',
+    coreColor: '#B684FF',
+    glowColor: '#E2C4FF',
+  },
+  white: {
+    id: 'white',
+    swatchHex: '#E8F0FF',
+    coreColor: '#DCE8FF',
+    glowColor: '#FFFFFF',
+  },
+};
+
 export interface HangarData {
   v: 1;
   selectedShip: ShipId;
   selectedSkin: SkinId;
+  shieldColor: ShieldColorId;
+  thrusterColor: ThrusterColorId;
   unlockedShips: ShipId[];
   unlockedSkins: SkinId[];
   bestWaveByShip: Partial<Record<ShipId, number>>;
@@ -205,11 +337,36 @@ export function isValidSkinId(value: unknown): value is SkinId {
   );
 }
 
+export function isValidShieldColorId(value: unknown): value is ShieldColorId {
+  return (
+    value === 'amber' ||
+    value === 'cyan' ||
+    value === 'jade' ||
+    value === 'coral' ||
+    value === 'violet' ||
+    value === 'ivory'
+  );
+}
+
+export function isValidThrusterColorId(value: unknown): value is ThrusterColorId {
+  return (
+    value === 'skin' ||
+    value === 'amber' ||
+    value === 'cyan' ||
+    value === 'jade' ||
+    value === 'coral' ||
+    value === 'violet' ||
+    value === 'white'
+  );
+}
+
 export function createDefaultHangarData(): HangarData {
   return {
     v: HANGAR_SCHEMA_VERSION,
     selectedShip: DEFAULT_SHIP_ID,
     selectedSkin: DEFAULT_SKIN_ID,
+    shieldColor: DEFAULT_SHIELD_COLOR_ID,
+    thrusterColor: DEFAULT_THRUSTER_COLOR_ID,
     unlockedShips: [DEFAULT_SHIP_ID],
     unlockedSkins: [DEFAULT_SKIN_ID],
     bestWaveByShip: {},
@@ -262,10 +419,20 @@ export function validateHangarData(raw: unknown): HangarData {
     }
   }
 
+  const shieldColor: ShieldColorId = isValidShieldColorId(raw.shieldColor)
+    ? raw.shieldColor
+    : DEFAULT_SHIELD_COLOR_ID;
+
+  const thrusterColor: ThrusterColorId = isValidThrusterColorId(raw.thrusterColor)
+    ? raw.thrusterColor
+    : DEFAULT_THRUSTER_COLOR_ID;
+
   return {
     v: HANGAR_SCHEMA_VERSION,
     selectedShip,
     selectedSkin,
+    shieldColor,
+    thrusterColor,
     unlockedShips: Array.from(unlockedShipsSet),
     unlockedSkins: Array.from(unlockedSkinsSet),
     bestWaveByShip,
@@ -366,6 +533,8 @@ export function evaluateHangarUnlocks(
       v: HANGAR_SCHEMA_VERSION,
       selectedShip: current.selectedShip,
       selectedSkin: current.selectedSkin,
+      shieldColor: current.shieldColor,
+      thrusterColor: current.thrusterColor,
       unlockedShips: Array.from(ships),
       unlockedSkins: Array.from(skins),
       bestWaveByShip,

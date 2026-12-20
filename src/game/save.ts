@@ -5,6 +5,7 @@ import {
   isValidSkinId,
 } from './hangar';
 import {
+  BossKind,
   ShipId,
   SkinId,
   UPGRADE_DEFS_BY_ID,
@@ -17,7 +18,33 @@ import {
 
 export const SAVE_STORAGE_KEY = 'solaris_save_v1';
 export const SAVE_SCHEMA_VERSION = 1;
-export const SAVE_MAX_BYTES = 3072;
+export const SAVE_MAX_BYTES = 6144;
+
+const VALID_BOSS_KINDS: ReadonlySet<string> = new Set<BossKind>([
+  'SENTINEL',
+  'REAPER',
+  'PRISM_MOTHER',
+  'DREADNOUGHT',
+  'HYDRA',
+  'ECLIPSE',
+]);
+
+function isDevEnv(): boolean {
+  try {
+    return Boolean(import.meta.env?.DEV);
+  } catch {
+    return false;
+  }
+}
+
+function warnSaveFailure(reason: string, err?: unknown): void {
+  if (!isDevEnv()) return;
+  if (err !== undefined) {
+    console.warn(`[Solaris Save] ${reason}`, err);
+  } else {
+    console.warn(`[Solaris Save] ${reason}`);
+  }
+}
 
 export interface PendingUpgradeSave {
   tier: UpgradeTier;
@@ -50,12 +77,15 @@ export interface SolarisSaveData {
   damageTaken?: number;
   sparksCollected?: number;
   dashesUsed?: number;
+  grazes?: number;
   shotsFired?: number;
   shotsHit?: number;
   rerollsUsed?: number;
   upgradeRarityCounts?: UpgradeRarityCounts;
   shipId?: ShipId;
   skinId?: SkinId;
+  defeatedBossKinds?: string[];
+  offeredExclusiveCards?: string[];
 }
 
 export interface SaveSummary {
@@ -81,6 +111,10 @@ function isValidUpgradeId(id: string): id is UpgradeId {
   return Object.prototype.hasOwnProperty.call(UPGRADE_DEFS_BY_ID, id);
 }
 
+function isValidBossKind(id: string): id is BossKind {
+  return VALID_BOSS_KINDS.has(id);
+}
+
 function isValidRarity(value: unknown): value is UpgradeRarity {
   return value === 'common' || value === 'rare' || value === 'legendary';
 }
@@ -96,86 +130,128 @@ export function toSaveSummary(data: SolarisSaveData): SaveSummary {
 
 export function validateSaveData(raw: unknown): SolarisSaveData | null {
   if (!isPlainObject(raw)) return null;
-  if (raw.v !== SAVE_SCHEMA_VERSION) return null;
-  if (typeof raw.savedAt !== 'number' || !Number.isFinite(raw.savedAt) || raw.savedAt <= 0) {
-    return null;
-  }
-  if (typeof raw.appVersion !== 'string' || raw.appVersion.length === 0 || raw.appVersion.length > 64) {
-    return null;
-  }
 
+  // Essential fields: if any of these are invalid, the save itself is invalid
+  if (raw.v !== SAVE_SCHEMA_VERSION) return null;
   if (!isFiniteIntInRange(raw.wave, 1, 9999)) return null;
   if (!isFiniteIntInRange(raw.score, 0, 1_000_000_000_000)) return null;
-  if (!isFiniteIntInRange(raw.kills, 0, 1_000_000_000)) return null;
-  if (!isFiniteIntInRange(raw.maxCombo, 1, 1000)) return null;
   if (!isFiniteIntInRange(raw.maxHp, 1, 100)) return null;
   if (!isFiniteIntInRange(raw.hp, 1, raw.maxHp)) return null;
 
-  if (!isFiniteNumInRange(raw.dashMaxCooldown, 0.05, 10)) return null;
-  if (!isFiniteNumInRange(raw.overdriveDuration, 0.5, 60)) return null;
-  if (!isFiniteNumInRange(raw.overdriveCharge, 0, 100)) return null;
-  if (!isFiniteIntInRange(raw.emergencyRepairCooldownWaves, 0, 20)) return null;
-  if (!isFiniteNumInRange(raw.hullHealProgress, 0, 1)) return null;
+  // Tolerant non-essential metadata (different appVersion loads normally)
+  const cleanSavedAt =
+    typeof raw.savedAt === 'number' && Number.isFinite(raw.savedAt) && raw.savedAt > 0
+      ? raw.savedAt
+      : Date.now();
+  const cleanAppVersion =
+    typeof raw.appVersion === 'string' && raw.appVersion.length > 0 && raw.appVersion.length <= 64
+      ? raw.appVersion
+      : '0.0.0';
 
-  if (!isPlainObject(raw.upgrades)) return null;
+  const cleanKills = isFiniteIntInRange(raw.kills, 0, 1_000_000_000) ? raw.kills : 0;
+  const cleanMaxCombo = isFiniteIntInRange(raw.maxCombo, 1, 1000) ? raw.maxCombo : 1;
+  const cleanDashMaxCooldown = isFiniteNumInRange(raw.dashMaxCooldown, 0.05, 10)
+    ? raw.dashMaxCooldown
+    : 1.3;
+  const cleanOverdriveDuration = isFiniteNumInRange(raw.overdriveDuration, 0.5, 60)
+    ? raw.overdriveDuration
+    : 5.5;
+  const cleanOverdriveCharge = isFiniteNumInRange(raw.overdriveCharge, 0, 100)
+    ? raw.overdriveCharge
+    : 0;
+  const cleanEmergencyRepairCooldown = isFiniteIntInRange(raw.emergencyRepairCooldownWaves, 0, 20)
+    ? raw.emergencyRepairCooldownWaves
+    : 0;
+  const cleanHullHealProgress = isFiniteNumInRange(raw.hullHealProgress, 0, 1)
+    ? raw.hullHealProgress
+    : 0;
+
+  // Tolerant upgrades: discard unknown keys and clamp levels to def.maxLevel
   const cleanUpgrades: Record<string, number> = {};
-  const upgradeKeys = Object.keys(raw.upgrades);
-  for (let i = 0; i < upgradeKeys.length; i++) {
-    const key = upgradeKeys[i];
-    if (!isValidUpgradeId(key)) return null;
-    const def = UPGRADE_DEFS_BY_ID[key];
-    const level = raw.upgrades[key];
-    if (!isFiniteIntInRange(level, 0, def.maxLevel)) return null;
-    if (level > 0) {
-      cleanUpgrades[key] = level;
+  if (isPlainObject(raw.upgrades)) {
+    const upgradeKeys = Object.keys(raw.upgrades);
+    for (let i = 0; i < upgradeKeys.length; i++) {
+      const key = upgradeKeys[i];
+      if (!isValidUpgradeId(key)) continue;
+      const def = UPGRADE_DEFS_BY_ID[key];
+      const level = raw.upgrades[key];
+      if (typeof level !== 'number' || !Number.isFinite(level)) continue;
+      const clamped = Math.max(0, Math.min(def.maxLevel, Math.floor(level)));
+      if (clamped > 0) {
+        cleanUpgrades[key] = clamped;
+      }
     }
   }
 
+  // Tolerant pendingUpgrade: discard only pendingUpgrade if any entry is invalid
   let cleanPending: PendingUpgradeSave | undefined;
   if (raw.pendingUpgrade !== undefined && raw.pendingUpgrade !== null) {
-    if (!isPlainObject(raw.pendingUpgrade)) return null;
-    const { tier, choices } = raw.pendingUpgrade;
-    if (tier !== 'common' && tier !== 'superior') return null;
-    if (!Array.isArray(choices) || choices.length < 1 || choices.length > 3) return null;
+    if (isPlainObject(raw.pendingUpgrade)) {
+      const { tier, choices } = raw.pendingUpgrade;
+      if (
+        (tier === 'common' || tier === 'superior') &&
+        Array.isArray(choices) &&
+        choices.length >= 1 &&
+        choices.length <= 3
+      ) {
+        const seen = new Set<string>();
+        const validChoices: UpgradeChoice[] = [];
+        let pendingValid = true;
+        for (let i = 0; i < choices.length; i++) {
+          const entry = choices[i];
+          let choiceId: string;
+          let choiceRarity: UpgradeRarity = 'common';
+          if (typeof entry === 'string') {
+            // Legacy save format compatibility: missing rarity defaults to 'common'
+            choiceId = entry;
+            choiceRarity = 'common';
+          } else if (isPlainObject(entry) && typeof entry.id === 'string') {
+            choiceId = entry.id;
+            if (entry.rarity !== undefined) {
+              if (!isValidRarity(entry.rarity)) {
+                pendingValid = false;
+                break;
+              }
+              choiceRarity = entry.rarity;
+            }
+          } else {
+            pendingValid = false;
+            break;
+          }
 
-    const seen = new Set<string>();
-    const validChoices: UpgradeChoice[] = [];
-    for (let i = 0; i < choices.length; i++) {
-      const entry = choices[i];
-      let choiceId: string;
-      let choiceRarity: UpgradeRarity = 'common';
-      if (typeof entry === 'string') {
-        // Legacy save format compatibility: missing rarity defaults to 'common'
-        choiceId = entry;
-        choiceRarity = 'common';
-      } else if (isPlainObject(entry) && typeof entry.id === 'string') {
-        choiceId = entry.id;
-        if (entry.rarity !== undefined) {
-          if (!isValidRarity(entry.rarity)) return null;
-          choiceRarity = entry.rarity;
+          if (!isValidUpgradeId(choiceId) || seen.has(choiceId)) {
+            pendingValid = false;
+            break;
+          }
+          const def = UPGRADE_DEFS_BY_ID[choiceId];
+          if (def.tier !== tier) {
+            pendingValid = false;
+            break;
+          }
+          const isRepairFallback =
+            Boolean(def.isRepair) &&
+            choices.length === 1 &&
+            (cleanUpgrades[choiceId] ?? 0) >= def.maxLevel;
+          if (!isRepairFallback && (cleanUpgrades[choiceId] ?? 0) >= def.maxLevel) {
+            pendingValid = false;
+            break;
+          }
+          seen.add(choiceId);
+          validChoices.push({ id: choiceId, rarity: choiceRarity });
         }
-      } else {
-        return null;
+        if (pendingValid && validChoices.length > 0) {
+          cleanPending = { tier, choices: validChoices };
+        }
       }
-
-      if (!isValidUpgradeId(choiceId)) return null;
-      if (seen.has(choiceId)) return null;
-      const def = UPGRADE_DEFS_BY_ID[choiceId];
-      if (def.tier !== tier) return null;
-      const isRepairFallback =
-        Boolean(def.isRepair) && choices.length === 1 && (cleanUpgrades[choiceId] ?? 0) >= def.maxLevel;
-      if (!isRepairFallback && (cleanUpgrades[choiceId] ?? 0) >= def.maxLevel) return null;
-      seen.add(choiceId);
-      validChoices.push({ id: choiceId, rarity: choiceRarity });
     }
-    cleanPending = { tier, choices: validChoices };
   }
 
   // Legacy saves without upgradeRerolls default to 1 reroll
   let cleanRerolls = 1;
   if (raw.upgradeRerolls !== undefined && raw.upgradeRerolls !== null) {
-    if (!isFiniteIntInRange(raw.upgradeRerolls, 0, 2)) return null;
-    cleanRerolls = raw.upgradeRerolls;
+    if (isFiniteIntInRange(raw.upgradeRerolls, 0, 2)) {
+      cleanRerolls = raw.upgradeRerolls;
+    }
   }
 
   let cleanNoRareStreak = 0;
@@ -187,25 +263,25 @@ export function validateSaveData(raw: unknown): SolarisSaveData | null {
 
   const sanitized: SolarisSaveData = {
     v: 1,
-    savedAt: raw.savedAt,
-    appVersion: raw.appVersion,
+    savedAt: cleanSavedAt,
+    appVersion: cleanAppVersion,
     wave: raw.wave,
     score: raw.score,
-    kills: raw.kills,
-    maxCombo: raw.maxCombo,
+    kills: cleanKills,
+    maxCombo: cleanMaxCombo,
     hp: raw.hp,
     maxHp: raw.maxHp,
     upgrades: cleanUpgrades,
-    dashMaxCooldown: raw.dashMaxCooldown,
-    overdriveDuration: raw.overdriveDuration,
-    overdriveCharge: raw.overdriveCharge,
-    emergencyRepairCooldownWaves: raw.emergencyRepairCooldownWaves,
-    hullHealProgress: raw.hullHealProgress,
+    dashMaxCooldown: cleanDashMaxCooldown,
+    overdriveDuration: cleanOverdriveDuration,
+    overdriveCharge: cleanOverdriveCharge,
+    emergencyRepairCooldownWaves: cleanEmergencyRepairCooldown,
+    hullHealProgress: cleanHullHealProgress,
     upgradeRerolls: cleanRerolls,
     upgradeNoRareStreak: cleanNoRareStreak,
   };
 
-  if (isFiniteIntInRange(raw.emergencyRepairHeal, 1, 12)) {
+  if (isFiniteIntInRange(raw.emergencyRepairHeal, 1, 20)) {
     sanitized.emergencyRepairHeal = raw.emergencyRepairHeal;
   }
 
@@ -213,7 +289,12 @@ export function validateSaveData(raw: unknown): SolarisSaveData | null {
     sanitized.pendingUpgrade = cleanPending;
   }
 
-  if (typeof raw.runTimeSec === 'number' && Number.isFinite(raw.runTimeSec) && raw.runTimeSec >= 0 && raw.runTimeSec <= 10_000_000) {
+  if (
+    typeof raw.runTimeSec === 'number' &&
+    Number.isFinite(raw.runTimeSec) &&
+    raw.runTimeSec >= 0 &&
+    raw.runTimeSec <= 10_000_000
+  ) {
     sanitized.runTimeSec = raw.runTimeSec;
   }
   if (isFiniteIntInRange(raw.miniBossesDefeated, 0, 100_000)) {
@@ -230,6 +311,9 @@ export function validateSaveData(raw: unknown): SolarisSaveData | null {
   }
   if (isFiniteIntInRange(raw.dashesUsed, 0, 10_000_000)) {
     sanitized.dashesUsed = raw.dashesUsed;
+  }
+  if (isFiniteIntInRange(raw.grazes, 0, 10_000_000)) {
+    sanitized.grazes = raw.grazes;
   }
   if (isFiniteIntInRange(raw.shotsFired, 0, 100_000_000)) {
     sanitized.shotsFired = raw.shotsFired;
@@ -257,6 +341,32 @@ export function validateSaveData(raw: unknown): SolarisSaveData | null {
 
   sanitized.shipId = isValidShipId(raw.shipId) ? raw.shipId : DEFAULT_SHIP_ID;
   sanitized.skinId = isValidSkinId(raw.skinId) ? raw.skinId : DEFAULT_SKIN_ID;
+
+  if (Array.isArray(raw.defeatedBossKinds) && raw.defeatedBossKinds.length <= 32) {
+    const seen = new Set<string>();
+    const cleanBosses: string[] = [];
+    for (let i = 0; i < raw.defeatedBossKinds.length; i++) {
+      const entry = raw.defeatedBossKinds[i];
+      if (typeof entry === 'string' && isValidBossKind(entry) && !seen.has(entry)) {
+        seen.add(entry);
+        cleanBosses.push(entry);
+      }
+    }
+    sanitized.defeatedBossKinds = cleanBosses;
+  }
+
+  if (Array.isArray(raw.offeredExclusiveCards) && raw.offeredExclusiveCards.length <= 32) {
+    const seen = new Set<string>();
+    const cleanOffered: string[] = [];
+    for (let i = 0; i < raw.offeredExclusiveCards.length; i++) {
+      const entry = raw.offeredExclusiveCards[i];
+      if (typeof entry === 'string' && isValidUpgradeId(entry) && !seen.has(entry)) {
+        seen.add(entry);
+        cleanOffered.push(entry);
+      }
+    }
+    sanitized.offeredExclusiveCards = cleanOffered;
+  }
 
   return sanitized;
 }
@@ -296,16 +406,30 @@ export function clearSave(): void {
   }
 }
 
-export function writeSaveNow(data: SolarisSaveData): boolean {
+export function writeSaveNow(
+  data: SolarisSaveData,
+  onResult?: (ok: boolean) => void
+): boolean {
   cancelScheduledSave();
   const validated = validateSaveData(data);
-  if (!validated) return false;
+  if (!validated) {
+    warnSaveFailure('writeSaveNow rejected invalid save data');
+    onResult?.(false);
+    return false;
+  }
   try {
     const json = JSON.stringify(validated);
-    if (json.length > SAVE_MAX_BYTES) return false;
+    if (json.length > SAVE_MAX_BYTES) {
+      warnSaveFailure(`writeSaveNow exceeded SAVE_MAX_BYTES (${json.length} > ${SAVE_MAX_BYTES})`);
+      onResult?.(false);
+      return false;
+    }
     localStorage.setItem(SAVE_STORAGE_KEY, json);
+    onResult?.(true);
     return true;
-  } catch {
+  } catch (err) {
+    warnSaveFailure('writeSaveNow failed to write localStorage', err);
+    onResult?.(false);
     return false;
   }
 }
@@ -327,8 +451,8 @@ export function scheduleSave(
     pendingSaveCallback = null;
     if (!payload) return;
     const ok = writeSaveNow(payload);
-    if (ok && cb) {
-      cb(toSaveSummary(payload));
+    if (cb) {
+      cb(ok ? toSaveSummary(payload) : null);
     }
   };
 
@@ -342,28 +466,43 @@ export function scheduleSave(
   }
 }
 
+export function peekSave(): SolarisSaveData | null {
+  try {
+    const rawText = localStorage.getItem(SAVE_STORAGE_KEY);
+    if (!rawText) return null;
+    if (rawText.length > SAVE_MAX_BYTES * 2) return null;
+    const parsed: unknown = JSON.parse(rawText);
+    return validateSaveData(parsed);
+  } catch {
+    return null;
+  }
+}
+
 export function loadSave(): SolarisSaveData | null {
   try {
     const rawText = localStorage.getItem(SAVE_STORAGE_KEY);
     if (!rawText) return null;
     if (rawText.length > SAVE_MAX_BYTES * 2) {
+      warnSaveFailure(`save exceeds max readable length (${rawText.length} bytes); clearing`);
       clearSave();
       return null;
     }
     const parsed: unknown = JSON.parse(rawText);
     const validated = validateSaveData(parsed);
     if (!validated) {
+      warnSaveFailure('save failed essential field validation; clearing');
       clearSave();
       return null;
     }
     return validated;
-  } catch {
+  } catch (err) {
+    warnSaveFailure('failed to parse save JSON; clearing', err);
     clearSave();
     return null;
   }
 }
 
 export function loadSaveSummary(): SaveSummary | null {
-  const data = loadSave();
+  const data = peekSave();
   return data ? toSaveSummary(data) : null;
 }

@@ -2,12 +2,14 @@ import { memo } from 'react';
 import { Pause, Play, Settings, Shield, Zap } from 'lucide-react';
 import {
   BossKind,
+  ShieldColorId,
   ShipId,
   TouchPoint,
   UPGRADE_CATALOG,
   UpgradeId,
   isMainBossKind,
 } from '../game/types';
+import { DEFAULT_SHIELD_COLOR_ID, SHIELD_COLOR_DEFS } from '../game/hangar';
 import { TranslationKey, useI18n } from '../i18n';
 import { UPGRADE_VISUALS } from './upgradeVisuals';
 
@@ -38,6 +40,15 @@ export const ScoreComboHud = memo(function ScoreComboHud({
   hudScale,
 }: ScoreComboHudProps) {
   const { numberLocale, t } = useI18n();
+  const comboTextClass =
+    combo >= 8
+      ? 'text-[#FF7B66] text-sm sm:text-base font-bold'
+      : combo >= 4
+        ? 'text-[#F5A623] text-xs sm:text-sm font-bold'
+        : 'text-[#E8B84B] text-xs sm:text-sm font-semibold';
+  const comboBarClass =
+    combo >= 8 ? 'bg-[#FF7B66]' : combo >= 4 ? 'bg-[#F5A623]' : 'bg-[#E8B84B]';
+
   return (
     <div
       className="justify-self-start flex flex-col gap-1 min-w-0 max-w-full"
@@ -48,7 +59,10 @@ export const ScoreComboHud = memo(function ScoreComboHud({
           {formatScoreNumber(score, numberLocale)}
         </span>
         {combo > 1 && (
-          <span className="shrink-0 font-mono text-xs sm:text-sm font-semibold text-[#E8B84B] tabular-nums">
+          <span
+            key={combo}
+            className={`animate-combo-pop inline-block origin-left shrink-0 font-mono tabular-nums ${comboTextClass}`}
+          >
             x{combo}
           </span>
         )}
@@ -56,7 +70,7 @@ export const ScoreComboHud = memo(function ScoreComboHud({
 
       <div className="h-0.5 w-20 sm:w-28 max-w-full overflow-hidden bg-[#F4EFE6]/10">
         <div
-          className="h-full origin-left bg-[#E8B84B] transition-transform duration-75"
+          className={`h-full origin-left transition-transform duration-75 ${comboBarClass}`}
           style={{ transform: `scaleX(${comboTimerRatio})` }}
         />
       </div>
@@ -75,7 +89,6 @@ interface WaveOverdriveHudProps {
   overdriveActive: boolean;
   overdriveRatio: number;
   warningActive: boolean;
-  isCriticalHp: boolean;
   shipId?: ShipId;
   hudScale: number;
 }
@@ -85,7 +98,6 @@ export const WaveOverdriveHud = memo(function WaveOverdriveHud({
   overdriveActive,
   overdriveRatio,
   warningActive,
-  isCriticalHp,
   shipId,
   hudScale,
 }: WaveOverdriveHudProps) {
@@ -137,23 +149,15 @@ export const WaveOverdriveHud = memo(function WaveOverdriveHud({
         aria-hidden={!warningActive}
         className={
           warningActive
-            ? `mt-0.5 flex items-center justify-center gap-1.5 max-w-full min-w-0 font-mono text-[10px] sm:text-[11px] font-semibold tracking-wider whitespace-nowrap ${
-                isCriticalHp
-                  ? 'text-[#FF6B5A] animate-warning-pulse-fast'
-                  : 'text-[#FFB347] animate-warning-pulse-slow'
-              }`
+            ? 'mt-0.5 flex items-center justify-center gap-1.5 max-w-full min-w-0 font-mono text-[10px] sm:text-[11px] font-semibold tracking-wider whitespace-nowrap text-[#FF6B5A] animate-warning-pulse-fast'
             : 'hidden'
         }
       >
         <span
-          className={`h-2 w-2 shrink-0 rounded-full ${
-            isCriticalHp ? 'bg-[#FF4B3A]' : 'bg-[#FF9F43]'
-          }`}
+          className="h-2 w-2 shrink-0 rounded-full bg-[#FF4B3A]"
           aria-hidden="true"
         />
-        <span className="min-w-0 truncate">
-          {isCriticalHp ? t('hud.warningCritical') : t('hud.cautionLow')}
-        </span>
+        <span className="min-w-0 truncate">{t('hud.warningCritical')}</span>
       </div>
     </div>
   );
@@ -167,6 +171,7 @@ interface ShieldsHullHudProps {
   repairPulseId: number;
   hullHealProgress: number;
   bastilhaShieldActive?: boolean;
+  shieldColor?: ShieldColorId;
   hudScale: number;
 }
 
@@ -178,9 +183,11 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
   repairPulseId,
   hullHealProgress,
   bastilhaShieldActive = false,
+  shieldColor = DEFAULT_SHIELD_COLOR_ID,
   hudScale,
 }: ShieldsHullHudProps) {
   const { t } = useI18n();
+  const shieldDef = SHIELD_COLOR_DEFS[shieldColor] ?? SHIELD_COLOR_DEFS[DEFAULT_SHIELD_COLOR_ID];
   const flashing = damageFlashRatio > 0.15;
   const repairActive = repairAnimRatio > 0.01;
   const repairProgress = Math.max(0, Math.min(1, 1 - repairAnimRatio));
@@ -228,7 +235,7 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
                             ? '#FF7B66'
                             : repairActive
                               ? '#7AE4FF'
-                              : '#E8B84B'
+                              : shieldDef.fill
                           : 'transparent'
                   }
                   stroke={
@@ -237,14 +244,14 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
                       : isJustRepaired || isPartialCharging || (repairActive && active)
                         ? '#7AE4FF'
                         : active
-                          ? '#F4EFE6'
+                          ? shieldDef.stroke
                           : 'rgba(244,239,230,0.28)'
                   }
                   strokeWidth="1.4"
                 />
                 <polygon
                   points="8,1 15,8 8,15 1,8"
-                  fill={isJustRepaired && repairProgress > 0.8 ? '#E8B84B' : '#5CE1FF'}
+                  fill={isJustRepaired && repairProgress > 0.8 ? shieldDef.fill : '#5CE1FF'}
                   fillOpacity={isJustRepaired || isPartialCharging ? 1 : 0}
                   clipPath={`url(#hull-fill-${idx})`}
                 />
@@ -254,7 +261,8 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
         </div>
         {bastilhaShieldActive && (
           <Shield
-            className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 text-[#7AE4FF]"
+            className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0"
+            style={{ color: shieldDef.badgeColor }}
             aria-label={t('hud.shieldReady')}
           />
         )}
