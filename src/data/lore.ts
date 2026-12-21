@@ -233,7 +233,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Escudo de proa reforçado e canhões duplos calibrados para varreduras em leque. Protege os anéis externos do Astrolábio com disparos de alto calibre.',
       en: 'Reinforced prow shield and twin cannons tuned for wide fan volleys. Guards the outer Astrolabe rings with heavy caliber blasts.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_bastion.webp',
+    imageSrc: '/src/assets/images/solaris_boss_sentinel.webp',
   },
   {
     id: 'boss-reaper',
@@ -250,7 +250,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Estrutura leve e lâminas turquesa projetadas para sequências de três investidas em linha. Deixa um rastro de estilhaços lentos que fecham a fuga.',
       en: 'Lightweight turquoise scythe-frame engineered for triple chained dashes. Leaves slow energy embers across its wake to cut off escape.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_striker.webp',
+    imageSrc: '/src/assets/images/solaris_boss_reaper.webp',
   },
   {
     id: 'boss-prism-mother',
@@ -267,7 +267,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Paira no centro do setor disparando uma cruz de energia em rotação contínua. Ao perder metade do casco, desperta dois Prismas auxiliares.',
       en: 'Hovers at sector center sweeping a rotating four-way cross. At half hull integrity, it awakens two escort Prisms.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_prism.webp',
+    imageSrc: '/src/assets/images/solaris_boss_prism_mother.webp',
   },
   {
     id: 'boss-dreadnought',
@@ -284,7 +284,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Colosso de três fases armado com baterias em leque, anéis de doze projéteis e propulsores de investida brutal.',
       en: 'Three-phase colossus armed with fan batteries, twelve-shot radial rings, and brutal overdrive lunges.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_aegis.webp',
+    imageSrc: '/src/assets/images/solaris_boss_dreadnought.webp',
   },
   {
     id: 'boss-hydra',
@@ -301,7 +301,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Três módulos de artilharia orbitam seu núcleo violeta; a cada fase uma cabeça assume o fogo e convoca Espectros para cercar a Solaris.',
       en: 'Three artillery heads orbit its violet core; each phase wakes another head and summons Wraiths to flank Solaris.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_wraith.webp',
+    imageSrc: '/src/assets/images/solaris_boss_hydra.webp',
   },
   {
     id: 'boss-eclipse',
@@ -318,7 +318,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Disco sombrio com coroa dourada que gera atração gravitacional leve, lasers varredores telegrafados e chuva orbital na fase final.',
       en: 'Obsidian disc with a golden corona that pulls ships inward, sweeps telegraphed beams, and rains slow plasma in its final phase.',
     },
-    imageSrc: '/src/assets/images/solaris_title_backdrop_1795179612479.jpg',
+    imageSrc: '/src/assets/images/solaris_boss_eclipse.webp',
   },
 ];
 

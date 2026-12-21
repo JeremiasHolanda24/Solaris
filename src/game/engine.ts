@@ -349,6 +349,15 @@ const SPRITE_URLS = {
   PRISM: '/src/assets/images/solaris_enemy_prism.webp',
 } as const;
 
+const BOSS_SPRITE_URLS: Record<BossKind, string> = {
+  SENTINEL: '/src/assets/images/solaris_boss_sentinel.webp',
+  REAPER: '/src/assets/images/solaris_boss_reaper.webp',
+  PRISM_MOTHER: '/src/assets/images/solaris_boss_prism_mother.webp',
+  DREADNOUGHT: '/src/assets/images/solaris_boss_dreadnought.webp',
+  HYDRA: '/src/assets/images/solaris_boss_hydra.webp',
+  ECLIPSE: '/src/assets/images/solaris_boss_eclipse.webp',
+};
+
 type SpritePair = {
   normal: HTMLCanvasElement;
   flash: HTMLCanvasElement;
@@ -805,6 +814,7 @@ export class SolarisEngine {
   private glowSpriteCacheCount = 0;
   private enemyThrusterCache = new Map<string, EnemyThrusterSpriteEntry>();
   private enemyCombinedCache = new Map<string, EnemyThrusterSpriteEntry>();
+  private enemyRotatedSheetCache = new Map<string, RotatedSpriteSheet>();
   private playerBulletSheetCache = new Map<string, RotatedSpriteSheet>();
   private enemyBulletSpriteCache = new Map<string, { canvas: HTMLCanvasElement; half: number }>();
   private enemyOrbRingSprite: HTMLCanvasElement | null = null;
@@ -839,6 +849,18 @@ export class SolarisEngine {
   private bossHullCacheQuality: EffectiveQuality | null = null;
   private bossHullCacheDpr = 0;
   private bossHullCacheMap = new Map<string, BossHullCacheEntry>();
+  private activeBossSprite: {
+    kind: BossKind;
+    normal: HTMLCanvasElement;
+    flash: HTMLCanvasElement;
+  } | null = null;
+  private loadingBossSpriteKind: BossKind | null = null;
+  private bossSpriteLoadToken = 0;
+  private readonly isLowMemDevice: boolean = (() => {
+    if (typeof navigator === 'undefined') return false;
+    const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    return typeof devMem === 'number' && devMem > 0 && devMem <= 2;
+  })();
   private cutsceneBeamSprites: HTMLCanvasElement[] | null = null;
   private cutsceneRingSprites: HTMLCanvasElement[] | null = null;
   private cutsceneController: CutsceneController | null = null;
@@ -1682,11 +1704,7 @@ export class SolarisEngine {
     const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     if (this.effectiveQuality === 'low') return 0.7;
     if (this.effectiveQuality === 'medium') return 0.9;
-    const devMem =
-      typeof navigator !== 'undefined'
-        ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
-        : undefined;
-    const highCap = typeof devMem === 'number' && devMem > 0 && devMem <= 2 ? 1.1 : 1.25;
+    const highCap = this.isLowMemDevice ? 1.0 : 1.25;
     return Math.min(deviceDpr, highCap);
   }
 
@@ -2300,6 +2318,7 @@ export class SolarisEngine {
 
   public destroy(): void {
     this.destroyed = true;
+    this.clearActiveBossSprite();
     if (this.benchmarkActive) {
       this.cleanupBenchmarkState();
     }
@@ -3163,6 +3182,7 @@ export class SolarisEngine {
   private clearArenaForBenchmarkBoss(): void {
     this.bossDeathTimer = 0;
     this.pendingBossClear = false;
+    this.clearActiveBossSprite();
     this.waveSpawnQueue.length = 0;
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       this.releaseEnemyAt(i);
@@ -4502,6 +4522,7 @@ export class SolarisEngine {
     this.cutsceneStarted = false;
     this.clearAllInputs();
     this.releaseAllEntities();
+    this.clearActiveBossSprite();
     this.phaseShakeTimer = 0;
     this.waveBanner = null;
     this.audio.setMusicPaused(false);
@@ -6564,6 +6585,7 @@ export class SolarisEngine {
         radius = BOSS_RADIUS_BY_KIND[bossKindForSpawn];
         const baseHp = MINI_BOSS_BASE_HP + MINI_BOSS_HP_STEP * (tier - 1);
         hp = Math.round(baseHp * (1 + BOSS_CYCLE_HP_BONUS * cycle));
+        this.ensureBossSpriteLoaded(bossKindForSpawn);
         break;
       }
       case 'BOSS': {
@@ -6574,6 +6596,7 @@ export class SolarisEngine {
         radius = BOSS_RADIUS_BY_KIND[bossKindForSpawn];
         const baseHp = BOSS_BASE_HP + BOSS_HP_STEP * (tier - 1);
         hp = Math.round(baseHp * (1 + BOSS_CYCLE_HP_BONUS * cycle));
+        this.ensureBossSpriteLoaded(bossKindForSpawn);
         break;
       }
     }
@@ -6612,15 +6635,15 @@ export class SolarisEngine {
   }
 
   private getParticleBudget(): number {
-    if (this.effectiveQuality === 'low') return 0.34;
-    if (this.effectiveQuality === 'medium') return 0.62;
-    return 0.85;
+    if (this.effectiveQuality === 'low') return 0.28;
+    if (this.effectiveQuality === 'medium') return 0.48;
+    return 0.62;
   }
 
   private getMaxActiveParticles(): number {
-    if (this.effectiveQuality === 'low') return 68;
-    if (this.effectiveQuality === 'medium') return 148;
-    return 192;
+    if (this.effectiveQuality === 'low') return 48;
+    if (this.effectiveQuality === 'medium') return 85;
+    return 110;
   }
 
   private spawnParticle(
@@ -6821,9 +6844,9 @@ export class SolarisEngine {
       );
     }
 
-    // 5. Stylized smoke clouds (skipped in low quality to avoid overlapping alpha overdraw)
-    if (this.effectiveQuality !== 'low') {
-      const baseSmokeCount = scale === 'supernova' ? 10 : scale === 'large' ? 4 : 2;
+    // 5. Stylized smoke clouds (large/supernova only to avoid alpha overdraw during common wave swarms)
+    if (this.effectiveQuality !== 'low' && scale !== 'small') {
+      const baseSmokeCount = scale === 'supernova' ? 6 : 3;
       const smokeCount = Math.max(1, Math.round(baseSmokeCount * budget));
       for (let i = 0; i < smokeCount; i++) {
         const a = this.rand() * Math.PI * 2;
@@ -7091,6 +7114,13 @@ export class SolarisEngine {
     for (const key of this.enemyCombinedCache.keys()) {
       if (!key.endsWith(qualitySuffix)) {
         this.enemyCombinedCache.delete(key);
+      }
+    }
+    for (const [key, sheet] of this.enemyRotatedSheetCache.entries()) {
+      if (!key.endsWith(qualitySuffix)) {
+        sheet.canvas.width = 0;
+        sheet.canvas.height = 0;
+        this.enemyRotatedSheetCache.delete(key);
       }
     }
     for (const key of this.playerBulletSheetCache.keys()) {
@@ -9506,6 +9536,7 @@ export class SolarisEngine {
 
     this.spawnAstrolabeExplosion(ex, ey, PALETTE.coralBright, PALETTE.brass, 'large');
     this.audio.playBossExplosion(isMainBoss);
+    this.clearActiveBossSprite();
     this.emitHud();
   }
 
@@ -10739,7 +10770,8 @@ export class SolarisEngine {
         const flarePulse = 0.88 + 0.12 * Math.sin(t * 2.2);
         const hotspotR = br * 0.92 * flarePulse;
 
-        if (isHighBh) {
+        const useLighterBh = isHighBh && !this.isLowMemDevice;
+        if (useLighterBh) {
           ctx.globalCompositeOperation = 'lighter';
         }
         const outerHotspot = this.getGlowSprite(body.accretionRgb, hotspotR);
@@ -10768,7 +10800,7 @@ export class SolarisEngine {
             ctx.drawImage(cachedBody.streakCanvas, flareX - sw, flareY - sh, sw * 2, sh * 2);
           }
         }
-        if (isHighBh) {
+        if (useLighterBh) {
           ctx.globalCompositeOperation = 'source-over';
         }
         ctx.globalAlpha = 1;
@@ -11618,6 +11650,88 @@ export class SolarisEngine {
     ctx.globalAlpha = 1;
   }
 
+  private releaseBossHullFallbackCache(): void {
+    this.bossHullCacheMap.forEach((entry) => {
+      entry.normal.width = 0;
+      entry.normal.height = 0;
+      entry.flash.width = 0;
+      entry.flash.height = 0;
+    });
+    this.bossHullCacheMap.clear();
+  }
+
+  private clearActiveBossSprite(): void {
+    this.bossSpriteLoadToken++;
+    this.loadingBossSpriteKind = null;
+    if (this.activeBossSprite) {
+      this.activeBossSprite.normal.width = 0;
+      this.activeBossSprite.normal.height = 0;
+      this.activeBossSprite.flash.width = 0;
+      this.activeBossSprite.flash.height = 0;
+      this.activeBossSprite = null;
+    }
+    this.releaseBossHullFallbackCache();
+  }
+
+  private ensureBossSpriteLoaded(kind: BossKind): void {
+    if (this.destroyed) return;
+    if (this.activeBossSprite && this.activeBossSprite.kind === kind) return;
+    if (this.loadingBossSpriteKind === kind) return;
+
+    this.clearActiveBossSprite();
+    this.loadingBossSpriteKind = kind;
+    const token = this.bossSpriteLoadToken;
+    const src = BOSS_SPRITE_URLS[kind];
+    const maxDim = isMainBossKind(kind) ? 384 : 256;
+
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => {
+      if (this.destroyed || token !== this.bossSpriteLoadToken) return;
+      this.profAsyncMarkers |= MARKER_IMAGE_LOAD;
+      const aspect =
+        img.naturalWidth > 0 && img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
+      const outW = aspect >= 1 ? maxDim : Math.max(1, Math.round(maxDim * aspect));
+      const outH = aspect >= 1 ? Math.max(1, Math.round(maxDim / aspect)) : maxDim;
+
+      const normal = document.createElement('canvas');
+      normal.width = outW;
+      normal.height = outH;
+      const nctx = normal.getContext('2d');
+      if (!nctx) {
+        this.loadingBossSpriteKind = null;
+        return;
+      }
+      nctx.drawImage(img, 0, 0, outW, outH);
+
+      const flash = document.createElement('canvas');
+      flash.width = outW;
+      flash.height = outH;
+      const fctx = flash.getContext('2d');
+      if (!fctx) {
+        normal.width = 0;
+        normal.height = 0;
+        this.loadingBossSpriteKind = null;
+        return;
+      }
+      fctx.drawImage(normal, 0, 0);
+      fctx.globalCompositeOperation = 'source-in';
+      fctx.fillStyle = PALETTE.ivory;
+      fctx.fillRect(0, 0, outW, outH);
+      fctx.globalCompositeOperation = 'source-over';
+
+      this.activeBossSprite = { kind, normal, flash };
+      this.loadingBossSpriteKind = null;
+      this.releaseBossHullFallbackCache();
+    };
+    img.onerror = () => {
+      if (token === this.bossSpriteLoadToken) {
+        this.loadingBossSpriteKind = null;
+      }
+    };
+    img.src = src;
+  }
+
   private ensureBossHullSprite(bossKind: BossKind, phase: number): BossHullCacheEntry | null {
     const dpr = Math.max(1, this.dpr);
     if (this.bossHullCacheDpr !== dpr) {
@@ -12411,22 +12525,38 @@ export class SolarisEngine {
       ctx.stroke();
     }
 
-    // 4. Pre-rendered Hull Sprite rotated by e.angle
-    const ce = Math.cos(e.angle);
-    const se = Math.sin(e.angle);
-    ctx.setTransform(ce * ws, se * ws, -se * ws, ce * ws, tx, ty);
-
-    const hullSprite = this.ensureBossHullSprite(bossKind, phase);
-    if (hullSprite) {
-      const img = isFlashing ? hullSprite.flash : hullSprite.normal;
-      const hs = hullSprite.logicalHalfSize;
-      ctx.drawImage(img, -hs, -hs, hs * 2, hs * 2);
-    } else {
-      this.renderBossHullVector(ctx, bossKind, r, phase, isFlashing);
+    // 4. Single-active transparent WebP boss sprite rotated by e.angle + Math.PI / 2 (vector fallback while loading)
+    const bossSprite =
+      this.activeBossSprite && this.activeBossSprite.kind === bossKind
+        ? this.activeBossSprite
+        : null;
+    if (!bossSprite) {
+      this.ensureBossSpriteLoaded(bossKind);
     }
 
-    // 4b. Hydra's 3 rotating orbital firing heads (phase 1..3 lit)
-    if (bossKind === 'HYDRA') {
+    const ce = Math.cos(e.angle);
+    const se = Math.sin(e.angle);
+    if (bossSprite) {
+      // WebP boss sprites point UP (North); e.angle + Math.PI / 2 -> cos = -se, sin = ce
+      ctx.setTransform(-se * ws, ce * ws, -ce * ws, -se * ws, tx, ty);
+      const img = isFlashing ? bossSprite.flash : bossSprite.normal;
+      const hs = r * 1.32;
+      ctx.drawImage(img, -hs, -hs, hs * 2, hs * 2);
+      ctx.setTransform(ce * ws, se * ws, -se * ws, ce * ws, tx, ty);
+    } else {
+      ctx.setTransform(ce * ws, se * ws, -se * ws, ce * ws, tx, ty);
+      const hullSprite = this.ensureBossHullSprite(bossKind, phase);
+      if (hullSprite) {
+        const img = isFlashing ? hullSprite.flash : hullSprite.normal;
+        const hs = hullSprite.logicalHalfSize;
+        ctx.drawImage(img, -hs, -hs, hs * 2, hs * 2);
+      } else {
+        this.renderBossHullVector(ctx, bossKind, r, phase, isFlashing);
+      }
+    }
+
+    // 4b. Hydra's 3 rotating orbital firing heads (fallback only; WebP already renders all three jaws)
+    if (bossKind === 'HYDRA' && !bossSprite) {
       ctx.setTransform(ws, 0, 0, ws, tx, ty);
       const orbitR = r * 1.18;
       const baseRot = e.bossAngle2 ?? 0;
@@ -12466,36 +12596,39 @@ export class SolarisEngine {
       ctx.globalAlpha = 1;
     }
 
-    if (bossKind === 'ECLIPSE') {
-      ctx.fillStyle = '#07050A';
-      ctx.strokeStyle = isFlashing ? PALETTE.ivory : PALETTE.bronze;
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(0, 0, coreR * 1.15, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = isWindup ? PALETTE.ivory : '#F2C166';
-      ctx.beginPath();
-      ctx.arc(0, 0, coreR * (isWindup ? 0.48 + 0.2 * windupCharge : 0.34), 0, Math.PI * 2);
-      ctx.fill();
-    } else if (isMainBoss && phase >= 3) {
-      ctx.fillStyle = isFlashing ? PALETTE.ivory : bossColor;
-      ctx.beginPath();
-      ctx.arc(0, 0, coreR * 1.1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#FFFDF7';
-      ctx.beginPath();
-      ctx.arc(0, 0, coreR * 0.64, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.fillStyle = isFlashing ? PALETTE.ivory : bossColor;
-      ctx.beginPath();
-      ctx.arc(0, 0, coreR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = PALETTE.ivory;
-      ctx.beginPath();
-      ctx.arc(0, 0, coreR * (isWindup ? 0.52 + 0.18 * windupCharge : 0.44), 0, Math.PI * 2);
-      ctx.fill();
+    // Solid vector core circles only in procedural fallback so WebP core art (incl. Eclipse singularity) stays clear
+    if (!bossSprite) {
+      if (bossKind === 'ECLIPSE') {
+        ctx.fillStyle = '#07050A';
+        ctx.strokeStyle = isFlashing ? PALETTE.ivory : PALETTE.bronze;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR * 1.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isWindup ? PALETTE.ivory : '#F2C166';
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR * (isWindup ? 0.48 + 0.2 * windupCharge : 0.34), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (isMainBoss && phase >= 3) {
+        ctx.fillStyle = isFlashing ? PALETTE.ivory : bossColor;
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR * 1.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFDF7';
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR * 0.64, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = isFlashing ? PALETTE.ivory : bossColor;
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = PALETTE.ivory;
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR * (isWindup ? 0.52 + 0.18 * windupCharge : 0.44), 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // Firing cannon charge cores during WINDUP for Dreadnought & Sentinel
@@ -12703,6 +12836,60 @@ export class SolarisEngine {
     return entry;
   }
 
+  private getEnemyRotatedSheet(
+    type: EnemyType,
+    quality: EffectiveQuality
+  ): RotatedSpriteSheet | null {
+    if (type === 'MINI_BOSS' || type === 'BOSS') return null;
+    const key = `${type}_${quality}`;
+    const existing = this.enemyRotatedSheetCache.get(key);
+    if (existing) return existing;
+
+    const combined = this.getCombinedEnemySprite(type, 0, false, quality);
+    if (!combined) return null;
+
+    const frames = 24;
+    const maxDx = Math.max(combined.originX, combined.logicalW - combined.originX);
+    const maxDy = Math.max(combined.originY, combined.logicalH - combined.originY);
+    const halfSpan = Math.ceil(Math.hypot(maxDx, maxDy));
+    const logicalSize = halfSpan * 2;
+    const sheetScale = quality === 'low' ? 0.65 : quality === 'medium' ? 0.78 : 0.88;
+    const cellPx = Math.min(76, Math.max(32, Math.round(logicalSize * sheetScale)));
+    const drawScale = cellPx / logicalSize;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cellPx * frames;
+    canvas.height = cellPx;
+    const sctx = canvas.getContext('2d');
+    if (!sctx) return null;
+
+    const step = (Math.PI * 2) / frames;
+    for (let f = 0; f < frames; f++) {
+      sctx.save();
+      sctx.translate(f * cellPx + cellPx * 0.5, cellPx * 0.5);
+      sctx.scale(drawScale, drawScale);
+      sctx.rotate(f * step);
+      sctx.drawImage(
+        combined.canvas,
+        -combined.originX,
+        -combined.originY,
+        combined.logicalW,
+        combined.logicalH
+      );
+      sctx.restore();
+    }
+
+    const sheet: RotatedSpriteSheet = {
+      canvas,
+      frames,
+      cellPx,
+      logicalSize,
+      half: halfSpan,
+    };
+    this.enemyRotatedSheetCache.set(key, sheet);
+    return sheet;
+  }
+
   private renderEnemies(ctx: CanvasRenderingContext2D): void {
     const ws = this.renderWs;
     const wtX = this.renderWtX;
@@ -12779,6 +12966,7 @@ export class SolarisEngine {
       const drawSize = ENEMY_DRAW_SIZE_BY_BUCKET[b];
       const halfDraw = drawSize * 0.5;
       const combinedDefault = this.getCombinedEnemySprite(enemyType, 0, false, quality);
+      const rotatedSheet = combinedDefault ? this.getEnemyRotatedSheet(enemyType, quality) : null;
       const hasBoostVar = enemyType === 'STRIKER' || enemyType === 'LANCER';
       const combinedBoost = hasBoostVar
         ? this.getCombinedEnemySprite(enemyType, 1, false, quality)
@@ -12790,8 +12978,9 @@ export class SolarisEngine {
         combinedDefault || !hasBoostVar
           ? null
           : this.getEnemyThrusterSprite(enemyType, 1, quality);
+      const angleToEnemyFrame = rotatedSheet ? rotatedSheet.frames / (Math.PI * 2) : 0;
 
-      if (downscaled && pair && !smoothingDisabled) {
+      if ((downscaled || this.isLowMemDevice) && pair && !smoothingDisabled) {
         ctx.imageSmoothingEnabled = false;
         smoothingDisabled = true;
       }
@@ -12809,18 +12998,18 @@ export class SolarisEngine {
         const isFlashing = e.hitFlash > 0;
         const shake =
           e.aiState === 'WINDUP' ? Math.sin(this.ambientTime * 68 + e.id * 17) * 1.75 : 0;
-        const tx = (e.x + shake) * ws + wtX;
-        const ty = (e.y + shake) * ws + wtY;
-        const cosA = Math.cos(e.angle);
-        const sinA = Math.sin(e.angle);
-        transformDirty = true;
+        const ex = e.x + shake;
+        const ey = e.y + shake;
 
         // Telegraph line for STRIKER / LANCER windup (manual segmented path avoids setLineDash state flushes)
         if ((enemyType === 'STRIKER' || enemyType === 'LANCER') && e.aiState === 'WINDUP') {
+          const tx = ex * ws + wtX;
+          const ty = ey * ws + wtY;
           const pulse = 0.45 + 0.55 * Math.sin(this.ambientTime * 36);
           const cosT = Math.cos(e.targetAngle);
           const sinT = Math.sin(e.targetAngle);
           ctx.setTransform(cosT * ws, sinT * ws, -sinT * ws, cosT * ws, tx, ty);
+          transformDirty = true;
           ctx.strokeStyle =
             enemyType === 'LANCER'
               ? getAlphaRgba('232, 136, 255', 0.62 * pulse)
@@ -12845,6 +13034,35 @@ export class SolarisEngine {
         if (combinedDefault) {
           const isBoost =
             combinedBoost !== null && (e.aiState === 'WINDUP' || e.aiState === 'ACTION');
+          // Fast path: axis-aligned 24-frame pre-rotated sprite sheet -> ZERO setTransform per enemy
+          if (rotatedSheet && !isFlashing && !isBoost) {
+            if (transformDirty) {
+              ctx.setTransform(ws, 0, 0, ws, wtX, wtY);
+              transformDirty = false;
+            }
+            const rawFrame = Math.round(e.angle * angleToEnemyFrame) % rotatedSheet.frames;
+            const frame = rawFrame < 0 ? rawFrame + rotatedSheet.frames : rawFrame;
+            ctx.drawImage(
+              rotatedSheet.canvas,
+              frame * rotatedSheet.cellPx,
+              0,
+              rotatedSheet.cellPx,
+              rotatedSheet.cellPx,
+              ex - rotatedSheet.half,
+              ey - rotatedSheet.half,
+              rotatedSheet.logicalSize,
+              rotatedSheet.logicalSize
+            );
+            if (hasHpBar && e.hp < e.maxHp) {
+              hpBarScratch.push(e);
+            }
+            continue;
+          }
+
+          const tx = ex * ws + wtX;
+          const ty = ey * ws + wtY;
+          const cosA = Math.cos(e.angle);
+          const sinA = Math.sin(e.angle);
           const spriteEntry = isFlashing
             ? (this.getCombinedEnemySprite(enemyType, isBoost ? 1 : 0, true, quality) ??
               combinedDefault)
@@ -12852,6 +13070,7 @@ export class SolarisEngine {
               ? combinedBoost!
               : combinedDefault;
           ctx.setTransform(cosA * ws, sinA * ws, -sinA * ws, cosA * ws, tx, ty);
+          transformDirty = true;
           ctx.drawImage(
             spriteEntry.canvas,
             -spriteEntry.originX,
@@ -12864,6 +13083,12 @@ export class SolarisEngine {
           }
           continue;
         }
+
+        const tx = ex * ws + wtX;
+        const ty = ey * ws + wtY;
+        const cosA = Math.cos(e.angle);
+        const sinA = Math.sin(e.angle);
+        transformDirty = true;
 
         if (defaultThruster) {
           const ts =
@@ -13828,7 +14053,9 @@ export class SolarisEngine {
     const maxY = this.viewMaxY;
 
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    if (!this.isLowMemDevice) {
+      ctx.globalCompositeOperation = 'lighter';
+    }
 
     // 1. Dash trail glows
     const dashGlow = this.getGlowSprite('#3EC1B0', 24);
