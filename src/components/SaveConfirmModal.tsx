@@ -1,10 +1,12 @@
-import { memo, useEffect, useRef } from 'react';
+import { CSSProperties, memo, useEffect, useRef } from 'react';
 import { useI18n } from '../i18n';
 
 interface SaveConfirmModalProps {
   open: boolean;
   mode: 'load' | 'new';
   hudScale: number;
+  hudOpacity?: number;
+  hudMargin?: number;
   onConfirm: () => void;
   onCancel: () => void;
   onHover: () => void;
@@ -14,6 +16,8 @@ export const SaveConfirmModal = memo(function SaveConfirmModal({
   open,
   mode,
   hudScale,
+  hudOpacity = 1,
+  hudMargin = 0,
   onConfirm,
   onCancel,
   onHover,
@@ -54,21 +58,40 @@ export const SaveConfirmModal = memo(function SaveConfirmModal({
   const body = isLoad ? t('save.confirmLoadBody') : t('save.confirmNewBody');
   const confirmLabel = isLoad ? t('save.load') : t('save.confirmAction');
 
+  const clampedScale = Math.max(0.85, Math.min(1.15, hudScale));
+  const invScalePct = clampedScale > 1 ? `${(100 / clampedScale).toFixed(2)}%` : undefined;
+  const backdropStyle: CSSProperties | undefined =
+    hudMargin > 0 ? ({ '--hud-margin': `${hudMargin}px` } as CSSProperties) : undefined;
+  const wrapperStyle: CSSProperties | undefined =
+    hudOpacity < 1 || clampedScale !== 1
+      ? {
+          ...(hudOpacity < 1 ? { opacity: hudOpacity } : {}),
+          ...(clampedScale !== 1
+            ? {
+                transform: `scale(${clampedScale})`,
+                transformOrigin: 'center center',
+                ...(invScalePct ? { width: invScalePct, height: invScalePct } : {}),
+              }
+            : {}),
+        }
+      : undefined;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="save-confirm-title"
-      className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-[#060B14]/86 p-4"
+      className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-[#060B14]/86 pl-[calc(max(1rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(1rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(1rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(1rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
+      style={backdropStyle}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onCancel();
         }
       }}
     >
+      <div className="pointer-events-none flex h-full w-full items-center justify-center" style={wrapperStyle}>
       <div
-        className="animate-modal-panel w-full max-w-sm rounded-lg border border-[#E8B84B]/40 bg-[#101B2D] p-5 sm:p-6 text-center shadow-2xl"
-        style={{ zoom: hudScale }}
+        className="animate-modal-panel pointer-events-auto w-full max-w-sm rounded-lg border border-[#E8B84B]/40 bg-[#101B2D] p-5 sm:p-6 text-center shadow-2xl"
       >
         <h2
           id="save-confirm-title"
@@ -97,6 +120,7 @@ export const SaveConfirmModal = memo(function SaveConfirmModal({
             {confirmLabel}
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

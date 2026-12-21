@@ -1,3 +1,5 @@
+import type { ShipId } from './types';
+
 const MUTE_KEY = 'solaris_muted_v1';
 const AUDIO_SETTINGS_KEY = 'solaris_audio_settings_v1';
 
@@ -34,6 +36,15 @@ const MUSIC_UPGRADE_GAIN = 0.25;
 const MUSIC_DUCK_GAIN = 0.62;
 const MUSIC_REPEAT_DUCK_GAIN = 0.78;
 const MUSIC_DUCK_DURATION_SEC = 1.9;
+
+export const SHOT_SAMPLE_GAIN = 1.0;
+
+const SHOT_SAMPLE_URLS: Partial<Record<ShipId, { normal: string; od: string }>> = {
+  SOLARIS: {
+    normal: '/assets/audio/shot_solaris_normal.wav',
+    od: '/assets/audio/shot_solaris_od.wav',
+  },
+};
 
 interface MusicSlot {
   track: MusicTrack;
@@ -87,6 +98,17 @@ export class GameAudio {
   private uiClickBuffer: AudioBuffer | null = null;
   private uiClickDecodePromise: Promise<AudioBuffer | null> | null = null;
   private uiClickFailed = false;
+  private shotSampleGainNode: GainNode | null = null;
+  private shotSampleGainValue = 1;
+  private shotRawPromises: Partial<
+    Record<ShipId, { normal: Promise<ArrayBuffer | null>; od: Promise<ArrayBuffer | null> }>
+  > = {};
+  private shotDecodePromises: Partial<
+    Record<ShipId, { normal?: Promise<AudioBuffer | null>; od?: Promise<AudioBuffer | null> }>
+  > = {};
+  private shotBuffers: Partial<Record<ShipId, { normal?: AudioBuffer; od?: AudioBuffer }>> = {};
+  private shotFailed: Partial<Record<ShipId, { normal?: boolean; od?: boolean }>> = {};
+  private shotPreloadRequested = new Set<ShipId>();
   private musicBuffers: Partial<Record<MusicTrack, AudioBuffer>> = {};
   private musicBufferOrder: MusicTrack[] = [];
   private musicLoadPromises: Partial<Record<MusicTrack, Promise<AudioBuffer | null>>> = {};
@@ -328,6 +350,7 @@ export class GameAudio {
     if (!this.uiClickDecodePromise) {
       this.preloadUiClick(this.ctx);
     }
+    this.decodeQueuedShotSamples(this.ctx);
     return this.ctx;
   }
 
@@ -451,6 +474,59 @@ export class GameAudio {
     }
   }
 
+  private renderExplosionNoiseIntoSamples(
+    out: Float32Array,
+    sampleRate: number,
+    peakGain: number,
+    startOffset: number,
+    dur: number,
+    startCutoffHz: number,
+    endCutoffHz: number,
+    seed: number,
+    crackleAmount = 0
+  ): void {
+    const startIdx = Math.max(0, Math.floor(startOffset * sampleRate));
+    const totalSamples = Math.max(1, Math.floor(dur * sampleRate));
+    const endIdx = Math.min(out.length, startIdx + totalSamples);
+    const attackSamples = Math.max(1, Math.floor(sampleRate * 0.002));
+    const fadeSamples = Math.min(totalSamples, Math.max(1, Math.floor(sampleRate * 0.008)));
+    const cutoffRatio = Math.max(60, endCutoffHz) / Math.max(60, startCutoffHz);
+    const gainRatio = 0.001 / Math.max(0.001, peakGain);
+    let rng = seed >>> 0 || 0x9e3779b9;
+    let lp1 = 0;
+    let lp2 = 0;
+
+    for (let i = startIdx; i < endIdx; i++) {
+      const local = i - startIdx;
+      const t = local / sampleRate;
+      const frac = local / totalSamples;
+
+      // Deterministic xorshift32 white noise
+      rng ^= rng << 13;
+      rng ^= rng >>> 17;
+      rng ^= rng << 5;
+      const white = ((rng >>> 0) / 0xffffffff) * 2 - 1;
+
+      const cutoff = Math.max(60, startCutoffHz) * Math.pow(cutoffRatio, Math.pow(frac, 0.72));
+      const coeff = 1 - Math.exp((-2 * Math.PI * cutoff) / sampleRate);
+      lp1 += (white - lp1) * coeff;
+      lp2 += (lp1 - lp2) * coeff;
+
+      let env = Math.max(0.001, peakGain) * Math.pow(gainRatio, frac);
+      if (local < attackSamples) {
+        env *= local / attackSamples;
+      }
+      const rem = endIdx - 1 - i;
+      if (rem < fadeSamples) {
+        env *= rem / fadeSamples;
+      }
+
+      const crackle =
+        crackleAmount > 0 && t > 0.015 && (rng & 0xff) < 6 ? 1 + crackleAmount * 1.4 : 1;
+      out[i] += (lp2 * 0.78 + white * 0.22 * (1 - frac) * (1 - frac)) * env * crackle;
+    }
+  }
+
   private getOrBuildSfxBuffer(ctx: AudioContext, key: string): AudioBuffer {
     if (this.sfxBuffersSampleRate !== ctx.sampleRate) {
       this.sfxBuffers.clear();
@@ -468,11 +544,11 @@ export class GameAudio {
     } else if (key === 'hit_light' || key === 'hit_heavy') {
       totalDur = 0.07;
     } else if (key === 'destroy_small') {
-      totalDur = 0.125;
+      totalDur = 0.195;
     } else if (key === 'destroy_medium') {
-      totalDur = 0.185;
+      totalDur = 0.315;
     } else if (key === 'destroy_large') {
-      totalDur = 0.285;
+      totalDur = 0.485;
     } else if (key === 'telegraph') {
       totalDur = 0.18;
     } else if (key.startsWith('spark_chord_')) {
@@ -493,21 +569,61 @@ export class GameAudio {
     } else if (key === 'hit_heavy') {
       this.renderSweepIntoSamples(data, sr, 'square', 240, 85, 0.07, 0, 0.065, 0.06);
     } else if (key === 'destroy_small' || key === 'destroy_medium' || key === 'destroy_large') {
-      const dur = key === 'destroy_large' ? 0.28 : key === 'destroy_medium' ? 0.18 : 0.12;
-      const startFreq = key === 'destroy_large' ? 170 : key === 'destroy_medium' ? 230 : 310;
-      const subGain = key === 'destroy_large' ? 0.16 : 0.11;
-      this.renderSweepIntoSamples(data, sr, 'sine', startFreq, 42, subGain, 0, dur, dur);
+      const isLarge = key === 'destroy_large';
+      const isMedium = key === 'destroy_medium';
+      const dur = isLarge ? 0.47 : isMedium ? 0.3 : 0.185;
+      const startFreq = isLarge ? 130 : isMedium ? 175 : 240;
+      const endFreq = isLarge ? 30 : isMedium ? 40 : 52;
+      const subGain = isLarge ? 0.28 : isMedium ? 0.22 : 0.16;
+      const noiseGain = isLarge ? 0.34 : isMedium ? 0.26 : 0.2;
+      const startCutoff = isLarge ? 2100 : isMedium ? 2500 : 3200;
+      const endCutoff = isLarge ? 130 : isMedium ? 220 : 420;
+      const seed = isLarge ? 0x51a7b3 : isMedium ? 0x3c91ef : 0x71d4a1;
+
+      // Low-end hull detonation punch
+      this.renderSweepIntoSamples(data, sr, 'sine', startFreq, endFreq, subGain, 0, dur, dur * 0.92);
+      // Filtered blast wave & debris crunch
+      this.renderExplosionNoiseIntoSamples(
+        data,
+        sr,
+        noiseGain,
+        0,
+        dur * 0.96,
+        startCutoff,
+        endCutoff,
+        seed,
+        isLarge ? 0.8 : isMedium ? 0.45 : 0.15
+      );
+      // Brief metallic hull snap
       this.renderSweepIntoSamples(
         data,
         sr,
         'triangle',
-        startFreq * 2.4,
-        startFreq * 0.9,
-        0.055,
+        isLarge ? 390 : isMedium ? 520 : 660,
+        isLarge ? 95 : isMedium ? 140 : 210,
+        isLarge ? 0.085 : 0.06,
         0,
-        dur * 0.85,
-        dur * 0.8
+        isLarge ? 0.2 : isMedium ? 0.12 : 0.08,
+        isLarge ? 0.18 : 0.09
       );
+      // Secondary delayed crackle burst for heavy hulls
+      if (isLarge) {
+        this.renderExplosionNoiseIntoSamples(
+          data,
+          sr,
+          0.16,
+          0.09,
+          0.32,
+          1400,
+          110,
+          0x8f22c7,
+          0.6
+        );
+      }
+      // Gentle soft-clip so layered bursts stay punchy without digital clipping
+      for (let i = 0; i < data.length; i++) {
+        data[i] = Math.tanh(data[i] * 1.35) * 0.78;
+      }
     } else if (key === 'telegraph') {
       this.renderSweepIntoSamples(data, sr, 'sine', 320, 640, 0.035, 0, 0.17, 0.16);
     } else if (key.startsWith('spark_chord_')) {
@@ -536,13 +652,33 @@ export class GameAudio {
     return buffer;
   }
 
-  private playSfxBuffer(ctx: AudioContext, buffer: AudioBuffer, playbackRate = 1): void {
+  private playSfxBuffer(
+    ctx: AudioContext,
+    buffer: AudioBuffer,
+    playbackRate = 1,
+    gainScale = 1
+  ): void {
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     if (playbackRate !== 1) {
       src.playbackRate.value = playbackRate;
     }
-    src.connect(this.getBus('sfx'));
+    if (gainScale !== 1) {
+      let gainNode = this.shotSampleGainNode;
+      if (!gainNode) {
+        gainNode = ctx.createGain();
+        gainNode.gain.setValueAtTime(gainScale, ctx.currentTime);
+        gainNode.connect(this.getBus('sfx'));
+        this.shotSampleGainNode = gainNode;
+        this.shotSampleGainValue = gainScale;
+      } else if (this.shotSampleGainValue !== gainScale) {
+        gainNode.gain.setValueAtTime(gainScale, ctx.currentTime);
+        this.shotSampleGainValue = gainScale;
+      }
+      src.connect(gainNode);
+    } else {
+      src.connect(this.getBus('sfx'));
+    }
     src.start(ctx.currentTime);
   }
 
@@ -586,6 +722,7 @@ export class GameAudio {
     if (!this.uiClickDecodePromise) {
       this.preloadUiClick(ctx);
     }
+    this.decodeQueuedShotSamples(ctx);
   }
 
   private getSharedNoiseBuffer(ctx: AudioContext): AudioBuffer {
@@ -672,6 +809,81 @@ export class GameAudio {
         this.uiClickFailed = true;
         return null;
       });
+  }
+
+  public preloadShotSamples(shipId: ShipId): void {
+    const urls = SHOT_SAMPLE_URLS[shipId];
+    if (!urls) return;
+    this.shotPreloadRequested.add(shipId);
+
+    if (typeof fetch === 'function' && !this.shotRawPromises[shipId]) {
+      const fetchRaw = (url: string): Promise<ArrayBuffer | null> => {
+        this.onPerfMarker?.('audioFetch');
+        return fetch(url)
+          .then((res) => (res.ok ? res.arrayBuffer() : null))
+          .catch(() => null);
+      };
+      this.shotRawPromises[shipId] = {
+        normal: fetchRaw(urls.normal),
+        od: fetchRaw(urls.od),
+      };
+    }
+
+    if (this.ctx) {
+      this.decodeShotSamplesForShip(this.ctx, shipId);
+    }
+  }
+
+  private decodeQueuedShotSamples(ctx: AudioContext): void {
+    if (this.shotPreloadRequested.size === 0) return;
+    for (const shipId of this.shotPreloadRequested) {
+      this.decodeShotSamplesForShip(ctx, shipId);
+    }
+  }
+
+  private decodeShotSamplesForShip(ctx: AudioContext, shipId: ShipId): void {
+    const rawSet = this.shotRawPromises[shipId];
+    if (!rawSet) return;
+    let decodeSet = this.shotDecodePromises[shipId];
+    if (!decodeSet) {
+      decodeSet = {};
+      this.shotDecodePromises[shipId] = decodeSet;
+    }
+    let bufferSet = this.shotBuffers[shipId];
+    if (!bufferSet) {
+      bufferSet = {};
+      this.shotBuffers[shipId] = bufferSet;
+    }
+    let failedSet = this.shotFailed[shipId];
+    if (!failedSet) {
+      failedSet = {};
+      this.shotFailed[shipId] = failedSet;
+    }
+
+    const decodeVariant = (variant: 'normal' | 'od') => {
+      if (bufferSet[variant] || decodeSet[variant] || failedSet[variant]) return;
+      decodeSet[variant] = rawSet[variant]
+        .then((buf) => {
+          if (!buf) return null;
+          this.onPerfMarker?.('decodeAudioData');
+          return ctx.decodeAudioData(buf.slice(0));
+        })
+        .then((decoded) => {
+          if (decoded) {
+            bufferSet[variant] = decoded;
+          } else {
+            failedSet[variant] = true;
+          }
+          return decoded;
+        })
+        .catch(() => {
+          failedSet[variant] = true;
+          return null;
+        });
+    };
+
+    decodeVariant('normal');
+    decodeVariant('od');
   }
 
   private getMusicModTarget(): number {
@@ -1121,7 +1333,7 @@ export class GameAudio {
     }
   }
 
-  public playShoot(overdrive: boolean): void {
+  public playShoot(overdrive: boolean, shipId?: ShipId): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -1131,8 +1343,15 @@ export class GameAudio {
     }
     this.lastShootTriggerMs = perfNow;
 
-    const buffer = this.getOrBuildSfxBuffer(ctx, overdrive ? 'shoot_od' : 'shoot_normal');
     const rate = 0.96 + Math.random() * 0.08;
+    const sampleSet = shipId ? this.shotBuffers[shipId] : undefined;
+    const sampleBuffer = sampleSet ? (overdrive ? sampleSet.od : sampleSet.normal) : undefined;
+    if (sampleBuffer) {
+      this.playSfxBuffer(ctx, sampleBuffer, rate, SHOT_SAMPLE_GAIN);
+      return;
+    }
+
+    const buffer = this.getOrBuildSfxBuffer(ctx, overdrive ? 'shoot_od' : 'shoot_normal');
     this.playSfxBuffer(ctx, buffer, rate);
   }
 
@@ -1207,7 +1426,64 @@ export class GameAudio {
           ? 'destroy_medium'
           : 'destroy_small';
     const buffer = this.getOrBuildSfxBuffer(ctx, key);
-    this.playSfxBuffer(ctx, buffer);
+    const rate = 0.91 + Math.random() * 0.18;
+    this.playSfxBuffer(ctx, buffer, rate);
+  }
+
+  public playBossExplosion(isMainBoss: boolean): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const dur = isMainBoss ? 0.88 : 0.62;
+
+    // Deep resonant bass boom
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(isMainBoss ? 120 : 140, now);
+    sub.frequency.exponentialRampToValueAtTime(isMainBoss ? 24 : 32, now + dur);
+
+    subGain.gain.setValueAtTime(isMainBoss ? 0.3 : 0.24, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.04);
+
+    sub.connect(subGain);
+    subGain.connect(this.getBus('sfx'));
+    sub.start(now);
+    sub.stop(now + dur + 0.06);
+
+    // Sweeping filtered blast roar (reuses shared noise buffer & filter)
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getSharedNoiseBuffer(ctx);
+
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(isMainBoss ? 0.24 : 0.19, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    noise.connect(nGain);
+    if (this.explosionLpFilter) {
+      this.explosionLpFilter.frequency.cancelScheduledValues(now);
+      this.explosionLpFilter.frequency.setValueAtTime(isMainBoss ? 2200 : 1900, now);
+      this.explosionLpFilter.frequency.exponentialRampToValueAtTime(110, now + dur);
+      nGain.connect(this.explosionLpFilter);
+    } else {
+      nGain.connect(this.getBus('sfx'));
+    }
+    noise.start(now, 0, dur + 0.03);
+
+    // Staggered secondary hull collapse thump
+    const snap = ctx.createOscillator();
+    const snapGain = ctx.createGain();
+    snap.type = 'triangle';
+    snap.frequency.setValueAtTime(isMainBoss ? 440 : 380, now + 0.06);
+    snap.frequency.exponentialRampToValueAtTime(75, now + 0.45);
+    snapGain.gain.setValueAtTime(0.001, now);
+    snapGain.gain.setValueAtTime(isMainBoss ? 0.1 : 0.075, now + 0.06);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    snap.connect(snapGain);
+    snapGain.connect(this.getBus('sfx'));
+    snap.start(now);
+    snap.stop(now + 0.5);
   }
 
   public playSparkPickup(combo: number, count = 1): void {

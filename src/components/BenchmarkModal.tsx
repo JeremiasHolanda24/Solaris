@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, Gauge, Play, RotateCcw, X } from 'lucide-react';
 import {
   BENCHMARK_BOSS_DISPLAY_NAMES,
@@ -36,6 +36,8 @@ interface BenchmarkModalProps {
   effectiveQuality: EffectiveQuality;
   fpsLimit: FpsLimit;
   hudScale: number;
+  hudOpacity?: number;
+  hudMargin?: number;
   progress: BenchmarkProgress | null;
   report: BenchmarkRunReport | null;
   history: BenchmarkRunReport[];
@@ -154,6 +156,8 @@ export function BenchmarkModal({
   effectiveQuality,
   fpsLimit,
   hudScale,
+  hudOpacity = 1,
+  hudMargin = 0,
   progress,
   report,
   history,
@@ -226,6 +230,25 @@ export function BenchmarkModal({
   if (view === 'closed') return null;
 
   const uiScale = Math.max(0.85, Math.min(1.18, hudScale));
+  const modalScale = Math.max(0.85, Math.min(1.15, hudScale));
+  const invScalePct = modalScale > 1 ? `${(100 / modalScale).toFixed(2)}%` : undefined;
+  const modalBackdropClass =
+    'pl-[calc(max(0.75rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(0.75rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.75rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(1.25rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(1.25rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(1.25rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(1.25rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]';
+  const modalBackdropStyle: CSSProperties | undefined =
+    hudMargin > 0 ? ({ '--hud-margin': `${hudMargin}px` } as CSSProperties) : undefined;
+  const modalWrapperStyle: CSSProperties | undefined =
+    hudOpacity < 1 || modalScale !== 1
+      ? {
+          ...(hudOpacity < 1 ? { opacity: hudOpacity } : {}),
+          ...(modalScale !== 1
+            ? {
+                transform: `scale(${modalScale})`,
+                transformOrigin: 'center center',
+                ...(invScalePct ? { width: invScalePct, height: invScalePct } : {}),
+              }
+            : {}),
+        }
+      : undefined;
 
   const formatNum = (val: number, decimals: number) =>
     val.toLocaleString(numberLocale, {
@@ -468,11 +491,15 @@ export function BenchmarkModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="benchmark-setup-title"
-        className="animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/82 p-3 sm:p-5"
+        style={modalBackdropStyle}
+        className={`animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/82 ${modalBackdropClass}`}
       >
         <div
-          style={{ fontSize: `${Math.round(uiScale * 14)}px` }}
-          className="animate-modal-panel flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] shadow-2xl"
+          className="pointer-events-none flex h-full w-full items-center justify-center"
+          style={modalWrapperStyle}
+        >
+        <div
+          className="animate-modal-panel pointer-events-auto flex max-h-[94%] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] shadow-2xl"
         >
           <div className="flex shrink-0 items-center justify-between border-b border-[#E8B84B]/18 px-4 py-3 sm:px-6 sm:py-4">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -595,6 +622,7 @@ export function BenchmarkModal({
             </button>
           </div>
         </div>
+        </div>
       </div>
     );
   }
@@ -605,9 +633,14 @@ export function BenchmarkModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="benchmark-aborted-title"
-        className="animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/84 p-3 sm:p-5"
+        style={modalBackdropStyle}
+        className={`animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/84 ${modalBackdropClass}`}
       >
-        <div className="animate-modal-panel w-full max-w-md rounded-lg border border-[#E85D4A]/45 bg-[#101B2D] p-5 sm:p-6 shadow-2xl">
+        <div
+          className="pointer-events-none flex h-full w-full items-center justify-center"
+          style={modalWrapperStyle}
+        >
+        <div className="animate-modal-panel pointer-events-auto max-h-[94%] w-full max-w-md overflow-y-auto touch-pan-y rounded-lg border border-[#E85D4A]/45 bg-[#101B2D] p-5 sm:p-6 shadow-2xl">
           <div className="flex items-center gap-2.5 text-[#FF7B66]">
             <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden="true" />
             <h2
@@ -642,6 +675,7 @@ export function BenchmarkModal({
             </button>
           </div>
         </div>
+        </div>
       </div>
     );
   }
@@ -665,11 +699,15 @@ export function BenchmarkModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="benchmark-results-title"
-        className="animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/84 p-3 sm:p-5"
+        style={modalBackdropStyle}
+        className={`animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/84 ${modalBackdropClass}`}
       >
         <div
-          style={{ fontSize: `${Math.round(uiScale * 14)}px` }}
-          className="animate-modal-panel flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-[#3EC1B0]/40 bg-[#101B2D] shadow-2xl"
+          className="pointer-events-none flex h-full w-full items-center justify-center"
+          style={modalWrapperStyle}
+        >
+        <div
+          className="animate-modal-panel pointer-events-auto flex max-h-[94%] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-[#3EC1B0]/40 bg-[#101B2D] shadow-2xl"
         >
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E8B84B]/18 px-4 py-3 sm:px-6 sm:py-4">
             <div className="min-w-0">
@@ -797,6 +835,7 @@ export function BenchmarkModal({
             </div>
           </div>
         </div>
+        </div>
       </div>
     );
   }
@@ -832,11 +871,15 @@ export function BenchmarkModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="benchmark-results-title"
-        className="animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/84 p-3 sm:p-5"
+        style={modalBackdropStyle}
+        className={`animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/84 ${modalBackdropClass}`}
       >
         <div
-          style={{ fontSize: `${Math.round(uiScale * 14)}px` }}
-          className="animate-modal-panel flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-[#E8B84B]/40 bg-[#101B2D] shadow-2xl"
+          className="pointer-events-none flex h-full w-full items-center justify-center"
+          style={modalWrapperStyle}
+        >
+        <div
+          className="animate-modal-panel pointer-events-auto flex max-h-[94%] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-[#E8B84B]/40 bg-[#101B2D] shadow-2xl"
         >
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E8B84B]/18 px-4 py-3 sm:px-6 sm:py-4">
             <div className="min-w-0">
@@ -987,6 +1030,7 @@ export function BenchmarkModal({
             </div>
           </div>
         </div>
+        </div>
       </div>
     );
   }
@@ -1016,11 +1060,15 @@ export function BenchmarkModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="benchmark-results-title"
-      className="animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/84 p-3 sm:p-5"
+      style={modalBackdropStyle}
+      className={`animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/84 ${modalBackdropClass}`}
     >
       <div
-        style={{ fontSize: `${Math.round(uiScale * 14)}px` }}
-        className="animate-modal-panel flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] shadow-2xl"
+        className="pointer-events-none flex h-full w-full items-center justify-center"
+        style={modalWrapperStyle}
+      >
+      <div
+        className="animate-modal-panel pointer-events-auto flex max-h-[94%] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] shadow-2xl"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E8B84B]/18 px-4 py-3 sm:px-6 sm:py-4">
@@ -1536,6 +1584,7 @@ export function BenchmarkModal({
             </button>
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { Pause, Play, Settings, Shield, Zap } from 'lucide-react';
 import {
   BossKind,
+  HudMode,
   ShieldColorId,
   ShipId,
   TouchPoint,
@@ -29,7 +30,10 @@ interface ScoreComboHudProps {
   combo: number;
   comboTimerRatio: number;
   highScore: number;
+  wave?: number;
   hudScale: number;
+  hudOpacity?: number;
+  hudMode?: HudMode;
 }
 
 export const ScoreComboHud = memo(function ScoreComboHud({
@@ -37,9 +41,32 @@ export const ScoreComboHud = memo(function ScoreComboHud({
   combo,
   comboTimerRatio,
   highScore,
+  wave,
   hudScale,
+  hudOpacity = 1,
+  hudMode = 'full',
 }: ScoreComboHudProps) {
   const { numberLocale, t } = useI18n();
+  const rootStyle = hudOpacity < 1 ? { zoom: hudScale, opacity: hudOpacity } : { zoom: hudScale };
+
+  if (hudMode === 'minimal') {
+    return (
+      <div
+        className="justify-self-start flex flex-col gap-0.5 min-w-0 max-w-full"
+        style={rootStyle}
+      >
+        <span className="font-mono text-sm sm:text-base font-semibold tracking-tight text-[#F4EFE6] tabular-nums truncate">
+          {formatScoreNumber(score, numberLocale)}
+        </span>
+        {wave !== undefined && (
+          <span className="font-display text-[10px] sm:text-[11px] tracking-wide text-[#E8B84B] whitespace-nowrap">
+            {t('hud.wave', { wave })}
+          </span>
+        )}
+      </div>
+    );
+  }
+
   const comboTextClass =
     combo >= 8
       ? 'text-[#FF7B66] text-sm sm:text-base font-bold'
@@ -52,7 +79,7 @@ export const ScoreComboHud = memo(function ScoreComboHud({
   return (
     <div
       className="justify-self-start flex flex-col gap-1 min-w-0 max-w-full"
-      style={{ zoom: hudScale }}
+      style={rootStyle}
     >
       <div className="flex items-baseline gap-2 sm:gap-3 min-w-0 max-w-full">
         <span className="font-mono text-xl sm:text-3xl font-semibold tracking-tight text-[#F4EFE6] tabular-nums truncate">
@@ -75,7 +102,7 @@ export const ScoreComboHud = memo(function ScoreComboHud({
         />
       </div>
 
-      {highScore > 0 && (
+      {hudMode === 'full' && highScore > 0 && (
         <div className="hidden sm:block max-w-full truncate text-xs text-[#F4EFE6]/55 tabular-nums">
           {t('title.highScore')} {formatScoreNumber(highScore, numberLocale)}
         </div>
@@ -91,6 +118,8 @@ interface WaveOverdriveHudProps {
   warningActive: boolean;
   shipId?: ShipId;
   hudScale: number;
+  hudOpacity?: number;
+  hudMode?: HudMode;
 }
 
 export const WaveOverdriveHud = memo(function WaveOverdriveHud({
@@ -100,49 +129,63 @@ export const WaveOverdriveHud = memo(function WaveOverdriveHud({
   warningActive,
   shipId,
   hudScale,
+  hudOpacity = 1,
+  hudMode = 'full',
 }: WaveOverdriveHudProps) {
   const { t } = useI18n();
+  const infoOpacityStyle = hudOpacity < 1 ? { opacity: hudOpacity } : undefined;
   return (
     <div
       className="justify-self-center flex flex-col items-center gap-1 sm:gap-1.5 min-w-0 max-w-full"
       style={{ zoom: hudScale }}
     >
-      <div className="flex items-center justify-center gap-1.5 sm:gap-2 max-w-full min-w-0 text-[11px] sm:text-xs font-medium tracking-wide text-[#F4EFE6]/85 whitespace-nowrap">
-        <span className="shrink-0 font-display text-xs sm:text-sm text-[#E8B84B]">
-          {t('hud.wave', { wave })}
-        </span>
-        {shipId && (
-          <>
-            <span aria-hidden="true" className="hidden md:inline shrink-0 text-[#E8B84B]/40">
-              ·
+      <div
+        className="flex flex-col items-center gap-1 sm:gap-1.5 min-w-0 max-w-full"
+        style={infoOpacityStyle}
+      >
+        {hudMode !== 'minimal' && (
+          <div className="flex items-center justify-center gap-1.5 sm:gap-2 max-w-full min-w-0 text-[11px] sm:text-xs font-medium tracking-wide text-[#F4EFE6]/85 whitespace-nowrap">
+            <span className="shrink-0 font-display text-xs sm:text-sm text-[#E8B84B]">
+              {t('hud.wave', { wave })}
             </span>
-            <span className="hidden md:inline shrink-0 font-mono text-[10px] tracking-[0.1em] text-[#7AE4FF]/85">
-              {t(`ship.${shipId}.name` as TranslationKey)}
-            </span>
-          </>
+            {hudMode === 'full' && shipId && (
+              <>
+                <span aria-hidden="true" className="hidden md:inline shrink-0 text-[#E8B84B]/40">
+                  ·
+                </span>
+                <span className="hidden md:inline shrink-0 font-mono text-[10px] tracking-[0.1em] text-[#7AE4FF]/85">
+                  {t(`ship.${shipId}.name` as TranslationKey)}
+                </span>
+              </>
+            )}
+            {hudMode === 'full' && (
+              <>
+                <span aria-hidden="true" className="hidden sm:inline shrink-0 text-[#E8B84B]/40">
+                  ·
+                </span>
+                <span
+                  className={`hidden sm:inline min-w-0 truncate ${
+                    overdriveActive ? 'text-[#FF7B66] font-semibold' : 'text-[#F4EFE6]/65'
+                  }`}
+                >
+                  {overdriveActive ? t('hud.overdriveActive') : t('hud.overdrive')}
+                </span>
+              </>
+            )}
+          </div>
         )}
-        <span aria-hidden="true" className="hidden sm:inline shrink-0 text-[#E8B84B]/40">
-          ·
-        </span>
-        <span
-          className={`hidden sm:inline min-w-0 truncate ${
-            overdriveActive ? 'text-[#FF7B66] font-semibold' : 'text-[#F4EFE6]/65'
+        <div
+          className={`h-1.5 w-24 sm:w-44 max-w-full overflow-hidden rounded-xs bg-[#132035] border ${
+            overdriveActive ? 'border-[#FF7B66]/70' : 'border-[#E8B84B]/25'
           }`}
         >
-          {overdriveActive ? t('hud.overdriveActive') : t('hud.overdrive')}
-        </span>
-      </div>
-      <div
-        className={`h-1.5 w-24 sm:w-44 max-w-full overflow-hidden rounded-xs bg-[#132035] border ${
-          overdriveActive ? 'border-[#FF7B66]/70' : 'border-[#E8B84B]/25'
-        }`}
-      >
-        <div
-          className={`h-full origin-left transition-transform duration-100 ${
-            overdriveActive ? 'bg-[#FF7B66]' : 'bg-[#E8B84B]'
-          }`}
-          style={{ transform: `scaleX(${Math.max(0, Math.min(1, overdriveRatio))})` }}
-        />
+          <div
+            className={`h-full origin-left transition-transform duration-100 ${
+              overdriveActive ? 'bg-[#FF7B66]' : 'bg-[#E8B84B]'
+            }`}
+            style={{ transform: `scaleX(${Math.max(0, Math.min(1, overdriveRatio))})` }}
+          />
+        </div>
       </div>
       <div
         role={warningActive ? 'status' : undefined}
@@ -173,6 +216,8 @@ interface ShieldsHullHudProps {
   bastilhaShieldActive?: boolean;
   shieldColor?: ShieldColorId;
   hudScale: number;
+  hudOpacity?: number;
+  hudMode?: HudMode;
 }
 
 export const ShieldsHullHud = memo(function ShieldsHullHud({
@@ -185,6 +230,8 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
   bastilhaShieldActive = false,
   shieldColor = DEFAULT_SHIELD_COLOR_ID,
   hudScale,
+  hudOpacity = 1,
+  hudMode = 'full',
 }: ShieldsHullHudProps) {
   const { t } = useI18n();
   const shieldDef = SHIELD_COLOR_DEFS[shieldColor] ?? SHIELD_COLOR_DEFS[DEFAULT_SHIELD_COLOR_ID];
@@ -193,11 +240,12 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
   const repairProgress = Math.max(0, Math.min(1, 1 - repairAnimRatio));
   const clipTop = Math.round((1 - repairProgress) * 14);
   const partialClipTop = Math.round((1 - Math.max(0, Math.min(1, hullHealProgress))) * 14);
+  const rootStyle = hudOpacity < 1 ? { zoom: hudScale, opacity: hudOpacity } : { zoom: hudScale };
 
   return (
     <div
       className="flex flex-col items-end gap-1 min-w-0 max-w-full"
-      style={{ zoom: hudScale }}
+      style={rootStyle}
     >
       <div
         className="flex items-center gap-1.5 max-w-full"
@@ -266,17 +314,19 @@ export const ShieldsHullHud = memo(function ShieldsHullHud({
             aria-label={t('hud.shieldReady')}
           />
         )}
-        <span
-          className={`hidden sm:inline shrink-0 font-mono text-xs tabular-nums transition-colors duration-100 ${
-            flashing
-              ? 'text-[#FF7B66] font-semibold'
-              : repairActive
-                ? 'text-[#7AE4FF] font-semibold'
-                : 'text-[#F4EFE6]/75'
-          }`}
-        >
-          {hp}/{maxHp}
-        </span>
+        {hudMode === 'full' && (
+          <span
+            className={`hidden sm:inline shrink-0 font-mono text-xs tabular-nums transition-colors duration-100 ${
+              flashing
+                ? 'text-[#FF7B66] font-semibold'
+                : repairActive
+                  ? 'text-[#7AE4FF] font-semibold'
+                  : 'text-[#F4EFE6]/75'
+            }`}
+          >
+            {hp}/{maxHp}
+          </span>
+        )}
       </div>
       <div
         className={repairActive ? 'flex items-center gap-1.5 max-w-full min-w-0' : 'hidden'}
@@ -347,26 +397,32 @@ interface WaveBannerHudProps {
   visible: boolean;
   waveBanner: string;
   hudScale: number;
+  hudOpacity?: number;
+  hudMode?: HudMode;
 }
 
 export const WaveBannerHud = memo(function WaveBannerHud({
   visible,
   waveBanner,
   hudScale,
+  hudOpacity = 1,
+  hudMode = 'full',
 }: WaveBannerHudProps) {
+  if (hudMode === 'minimal') return null;
   const nlIndex = waveBanner.indexOf('\n');
   const title = nlIndex >= 0 ? waveBanner.slice(0, nlIndex) : waveBanner;
   const subtitle = nlIndex >= 0 ? waveBanner.slice(nlIndex + 1) : '';
+  const rootStyle = hudOpacity < 1 ? { zoom: hudScale, opacity: hudOpacity } : { zoom: hudScale };
   return (
     <div
       className={visible ? 'self-center text-center max-w-full px-2' : 'hidden'}
-      style={{ zoom: hudScale }}
+      style={rootStyle}
       aria-hidden={!visible}
     >
       <div className="font-display text-2xl sm:text-3xl tracking-[0.22em] text-[#E8B84B] truncate">
         {title}
       </div>
-      {subtitle && (
+      {subtitle && hudMode === 'full' && (
         <div className="mt-0.5 font-mono text-[11px] sm:text-xs tracking-[0.14em] text-[#F4EFE6]/82 truncate">
           {subtitle}
         </div>
@@ -610,15 +666,19 @@ interface UpgradesHudProps {
   upgrades: Readonly<Record<string, number>>;
   upgradesVersion: number;
   hudScale: number;
+  hudOpacity?: number;
+  hudMode?: HudMode;
 }
 
 export const UpgradesHud = memo(function UpgradesHud({
   upgrades,
   upgradesVersion,
   hudScale,
+  hudOpacity = 1,
+  hudMode = 'full',
 }: UpgradesHudProps) {
   const { t } = useI18n();
-  if (upgradesVersion <= 0) return null;
+  if (hudMode !== 'full' || upgradesVersion <= 0) return null;
 
   const activeItems: Array<{ id: UpgradeId; level: number; isSuperior: boolean }> = [];
   for (let i = 0; i < UPGRADE_CATALOG.length; i++) {
@@ -634,10 +694,11 @@ export const UpgradesHud = memo(function UpgradesHud({
   }
   if (activeItems.length === 0) return null;
 
+  const rootStyle = hudOpacity < 1 ? { zoom: hudScale, opacity: hudOpacity } : { zoom: hudScale };
   return (
     <div
       className="flex flex-wrap items-center gap-1 max-w-full"
-      style={{ zoom: hudScale }}
+      style={rootStyle}
       aria-label={t('upgrade.activeAria')}
     >
       {activeItems.map((item) => {

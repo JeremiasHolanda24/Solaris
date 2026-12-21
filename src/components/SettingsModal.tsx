@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
   BarChart3,
@@ -27,6 +27,7 @@ import {
   loadStats,
 } from '../game/stats';
 import {
+  DEFAULT_GAMEPLAY_SETTINGS,
   DEFAULT_KEYBOARD_CONTROL_SETTINGS,
   DEFAULT_MOBILE_CONTROL_SETTINGS,
   EffectiveQuality,
@@ -34,6 +35,7 @@ import {
   GameplaySettings,
   GraphicsQuality,
   GraphicsSettings,
+  HudMode,
   KeyBindingSlot,
   KeyboardAction,
   KeyboardControlSettings,
@@ -577,13 +579,38 @@ export function SettingsModal({
   const stickDiameterPx = Math.round(34 * mobileControls.stickScale);
   const dashDiameterPx = Math.round(32 * mobileControls.dashScale);
 
+  const modalScale = Math.max(0.85, Math.min(1.15, gameplaySettings.hudScale));
+  const modalOpacity = gameplaySettings.hudOpacity;
+  const modalMargin = gameplaySettings.hudMargin;
+  const modalBackdropStyle: CSSProperties | undefined =
+    modalMargin > 0 ? ({ '--hud-margin': `${modalMargin}px` } as CSSProperties) : undefined;
+  const invScalePct = modalScale > 1 ? `${(100 / modalScale).toFixed(2)}%` : undefined;
+  const modalPanelWrapperStyle: CSSProperties | undefined =
+    modalOpacity < 1 || modalScale !== 1
+      ? {
+          ...(modalOpacity < 1 ? { opacity: modalOpacity } : {}),
+          ...(modalScale !== 1
+            ? {
+                transform: `scale(${modalScale})`,
+                transformOrigin: 'center center',
+                ...(invScalePct ? { width: invScalePct, height: invScalePct } : {}),
+              }
+            : {}),
+        }
+      : undefined;
+
   return (
     <div
-      className="animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/82 p-2.5 sm:p-5"
+      className="animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/82 pl-[calc(max(0.625rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(0.625rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.625rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.625rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(1.25rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(1.25rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(1.25rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(1.25rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
+      style={modalBackdropStyle}
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-modal-title"
     >
+      <div
+        className="flex h-full w-full items-center justify-center"
+        style={modalPanelWrapperStyle}
+      >
       <div className="animate-modal-panel flex max-h-[94%] w-full max-w-[660px] flex-col overflow-hidden rounded-lg border border-[#E8B84B]/40 bg-[#101B2D] shadow-2xl">
         {/* Compact Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[#E8B84B]/20 bg-[#0B1320]/65 px-4 py-2.5">
@@ -835,6 +862,97 @@ export function SettingsModal({
                     rotated90={rotated90}
                     onChange={(hudScale) => onGameplayChange({ hudScale })}
                   />
+
+                  <SmoothSliderRow
+                    id="gameplay-hud-opacity"
+                    label={t('settings.hudOpacity')}
+                    sublabel={t('settings.hudOpacitySub')}
+                    value={gameplaySettings.hudOpacity}
+                    min={0.4}
+                    max={1}
+                    step={0.05}
+                    rotated90={rotated90}
+                    onChange={(hudOpacity) => onGameplayChange({ hudOpacity })}
+                  />
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-medium text-[#F4EFE6]">
+                        {t('settings.hudMode')}
+                      </span>
+                      <span className="text-[10px] text-[#F4EFE6]/50 truncate">
+                        {t('settings.hudModeSub')}
+                      </span>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label={t('settings.hudMode')}
+                      className="grid grid-cols-3 gap-1.5"
+                    >
+                      {(
+                        [
+                          { value: 'full', labelKey: 'settings.hudModeFull' },
+                          { value: 'compact', labelKey: 'settings.hudModeCompact' },
+                          { value: 'minimal', labelKey: 'settings.hudModeMinimal' },
+                        ] as Array<{ value: HudMode; labelKey: TranslationKey }>
+                      ).map((opt) => {
+                        const selected = gameplaySettings.hudMode === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => {
+                              if (!selected) {
+                                onGameplayChange({ hudMode: opt.value });
+                              }
+                            }}
+                            onMouseEnter={onHover}
+                            className={`flex min-h-[34px] items-center justify-center rounded-md border px-2 py-1 text-center text-xs font-semibold transition-colors cursor-pointer ${
+                              selected
+                                ? 'border-[#E8B84B] bg-[#E8B84B] text-[#0B1320]'
+                                : 'border-[#E8B84B]/22 bg-[#0B1320]/70 text-[#F4EFE6]/80 hover:border-[#E8B84B]/55 hover:text-[#F4EFE6]'
+                            }`}
+                          >
+                            {t(opt.labelKey)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <SmoothSliderRow
+                    id="gameplay-hud-margin"
+                    label={t('settings.hudMargin')}
+                    sublabel={t('settings.hudMarginSub')}
+                    value={gameplaySettings.hudMargin}
+                    min={0}
+                    max={32}
+                    step={2}
+                    formatValue={(val) => `${Math.round(val)}px`}
+                    rotated90={rotated90}
+                    onChange={(hudMargin) => onGameplayChange({ hudMargin })}
+                  />
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onPlayTabSound?.();
+                        onGameplayChange({
+                          hudScale: DEFAULT_GAMEPLAY_SETTINGS.hudScale,
+                          hudOpacity: DEFAULT_GAMEPLAY_SETTINGS.hudOpacity,
+                          hudMode: DEFAULT_GAMEPLAY_SETTINGS.hudMode,
+                          hudMargin: DEFAULT_GAMEPLAY_SETTINGS.hudMargin,
+                        });
+                      }}
+                      onMouseEnter={onHover}
+                      className="inline-flex shrink-0 items-center gap-1 rounded border border-[#E8B84B]/30 bg-[#0B1320]/80 px-2 py-1 text-[10px] font-medium text-[#E8B84B] transition-colors hover:border-[#E8B84B] hover:bg-[#132035] cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>{t('settings.hudReset')}</span>
+                    </button>
+                  </div>
 
                   <ToggleRow
                     label={t('settings.offscreen')}
@@ -1547,6 +1665,7 @@ export function SettingsModal({
             {t('common.done')}
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

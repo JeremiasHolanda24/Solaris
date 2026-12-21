@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { CSSProperties, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Lock, Rocket, X } from 'lucide-react';
 import {
   HangarData,
@@ -18,6 +18,8 @@ interface HangarModalProps {
   hangarData: HangarData;
   effectiveQuality: EffectiveQuality;
   hudScale: number;
+  hudOpacity?: number;
+  hudMargin?: number;
   getPreviewCanvas: (shipId: ShipId, skinId: SkinId) => HTMLCanvasElement | null;
   onEquipShip: (shipId: ShipId) => void;
   onEquipSkin: (skinId: SkinId) => void;
@@ -27,6 +29,7 @@ interface HangarModalProps {
   onHover: () => void;
   onSelectSound: () => void;
   onEquipSound: () => void;
+  onFocusShip?: (shipId: ShipId) => void;
 }
 
 const STAT_KEYS = ['hull', 'speed', 'fireRate', 'dash'] as const;
@@ -53,6 +56,8 @@ function HangarModalInner({
   hangarData,
   effectiveQuality,
   hudScale,
+  hudOpacity = 1,
+  hudMargin = 0,
   getPreviewCanvas,
   onEquipShip,
   onEquipSkin,
@@ -62,6 +67,7 @@ function HangarModalInner({
   onHover,
   onSelectSound,
   onEquipSound,
+  onFocusShip,
 }: HangarModalProps) {
   const { t } = useI18n();
   const [focusedShip, setFocusedShip] = useState<ShipId>(hangarData.selectedShip);
@@ -83,6 +89,10 @@ function HangarModalInner({
   const previewThrusterColor = activeThrusterDef.coreColor ?? focusedSkinDef.trailColor;
   const previewThrusterGlow = activeThrusterDef.glowColor ?? focusedSkinDef.comboGlowColor;
   const allowSpin = effectiveQuality !== 'low';
+
+  useEffect(() => {
+    onFocusShip?.(focusedShip);
+  }, [focusedShip, onFocusShip]);
 
   // Redraw 160x160 preview canvas whenever selected ship/skin changes
   useEffect(() => {
@@ -226,16 +236,24 @@ function HangarModalInner({
   }, [handleEquip, onClose, onSelectSound]);
 
   const clampedScale = Math.max(0.85, Math.min(1.15, hudScale));
+  const backdropStyle: CSSProperties | undefined =
+    hudMargin > 0 ? ({ '--hud-margin': `${hudMargin}px` } as CSSProperties) : undefined;
+  const panelStyle: CSSProperties = {
+    transform: `scale(${clampedScale})`,
+    ...(clampedScale > 1 ? { maxHeight: `${(94 / clampedScale).toFixed(1)}%` } : {}),
+    ...(hudOpacity < 1 ? { opacity: hudOpacity } : {}),
+  };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={t('hangar.title')}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#060B14]/92 p-3 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#060B14]/92 pl-[calc(max(0.75rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(0.75rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.75rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(1.25rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(1.25rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(1.25rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(1.25rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
+      style={backdropStyle}
     >
       <div
-        style={{ transform: `scale(${clampedScale})` }}
+        style={panelStyle}
         className="flex max-h-[94dvh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-[#E8B84B]/40 bg-[#0D1626] text-[#F4EFE6] shadow-2xl"
       >
         {/* Header */}

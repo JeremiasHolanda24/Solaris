@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef } from 'react';
+import { CSSProperties, memo, useEffect, useMemo, useRef } from 'react';
 import { Award, Rocket, RotateCcw, Trophy } from 'lucide-react';
 import { formatDurationCompact } from '../game/stats';
 import {
@@ -13,6 +13,9 @@ import { UPGRADE_VISUALS } from './upgradeVisuals';
 
 interface GameOverSummaryProps {
   summary: RunSummaryData;
+  hudScale?: number;
+  hudOpacity?: number;
+  hudMargin?: number;
   onPlayAgain: () => void;
   onReturnToMenu: () => void;
   onHover?: () => void;
@@ -28,6 +31,9 @@ function achievementNameKey(id: AchievementId): TranslationKey {
 
 function GameOverSummaryInner({
   summary,
+  hudScale = 1,
+  hudOpacity = 1,
+  hudMargin = 0,
   onPlayAgain,
   onReturnToMenu,
   onHover,
@@ -74,14 +80,37 @@ function GameOverSummaryInner({
   const bossesTotal = summary.miniBossesDefeated + summary.bossesDefeated;
   const formattedTime = formatDurationCompact(summary.timeSec);
 
+  const clampedScale = Math.max(0.85, Math.min(1.15, hudScale));
+  const invScalePct = clampedScale > 1 ? `${(100 / clampedScale).toFixed(2)}%` : undefined;
+  const backdropStyle: CSSProperties | undefined =
+    hudMargin > 0 ? ({ '--hud-margin': `${hudMargin}px` } as CSSProperties) : undefined;
+  const wrapperStyle: CSSProperties | undefined =
+    hudOpacity < 1 || clampedScale !== 1
+      ? {
+          ...(hudOpacity < 1 ? { opacity: hudOpacity } : {}),
+          ...(clampedScale !== 1
+            ? {
+                transform: `scale(${clampedScale})`,
+                transformOrigin: 'center center',
+                ...(invScalePct ? { width: invScalePct, height: invScalePct } : {}),
+              }
+            : {}),
+        }
+      : undefined;
+
   return (
     <div
-      className="animate-modal-backdrop absolute inset-0 z-30 flex items-center justify-center bg-[#0B1320]/84 p-2.5 sm:p-4"
+      className="animate-modal-backdrop absolute inset-0 z-30 flex items-center justify-center bg-[#0B1320]/84 pl-[calc(max(0.625rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(0.625rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.625rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.625rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(1rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(1rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(1rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(1rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
+      style={backdropStyle}
       role="dialog"
       aria-modal="true"
       aria-labelledby="game-over-wave-title"
     >
-      <div className="animate-modal-panel flex max-h-[94dvh] w-full max-w-[540px] flex-col overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/40 bg-[#101B2D] p-4 sm:p-6 shadow-2xl">
+      <div
+        className="pointer-events-none flex h-full w-full items-center justify-center"
+        style={wrapperStyle}
+      >
+      <div className="animate-modal-panel pointer-events-auto flex max-h-[94%] w-full max-w-[540px] flex-col overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/40 bg-[#101B2D] p-4 sm:p-6 shadow-2xl">
         {/* Header */}
         <div className="text-center">
           {summary.newRecord && (
@@ -321,6 +350,7 @@ function GameOverSummaryInner({
             {t('summary.menu')}
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

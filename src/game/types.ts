@@ -425,6 +425,7 @@ export const DEFAULT_KEYBOARD_CONTROL_SETTINGS: KeyboardControlSettings = {
 export type GraphicsQuality = 'auto' | 'high' | 'medium' | 'low';
 export type EffectiveQuality = 'high' | 'medium' | 'low';
 export type FpsLimit = 0 | 60 | 30;
+export type HudMode = 'full' | 'compact' | 'minimal';
 
 export interface GraphicsSettings {
   quality: GraphicsQuality;
@@ -451,6 +452,9 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
 export interface GameplaySettings {
   screenShake: number;
   hudScale: number;
+  hudOpacity: number;
+  hudMode: HudMode;
+  hudMargin: number;
   offscreenIndicators: boolean;
   cockpitDamageFx: boolean;
   mobileControls: MobileControlSettings;
@@ -461,6 +465,9 @@ export interface GameplaySettings {
 export const DEFAULT_GAMEPLAY_SETTINGS: GameplaySettings = {
   screenShake: 1,
   hudScale: 1,
+  hudOpacity: 1,
+  hudMode: 'full',
+  hudMargin: 0,
   offscreenIndicators: true,
   cockpitDamageFx: true,
   mobileControls: {

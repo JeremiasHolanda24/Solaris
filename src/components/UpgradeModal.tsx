@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { CSSProperties, memo } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
   UPGRADE_DEFS_BY_ID,
@@ -25,6 +25,9 @@ interface UpgradeModalProps {
   rerolls: number;
   rerollSeq: number;
   upgrades: Readonly<Record<string, number>>;
+  hudScale?: number;
+  hudOpacity?: number;
+  hudMargin?: number;
   onSelect: (id: UpgradeId) => void;
   onReroll: () => void;
   onHover: () => void;
@@ -193,6 +196,9 @@ function UpgradeModalInner({
   rerolls,
   rerollSeq,
   upgrades,
+  hudScale = 1,
+  hudOpacity = 1,
+  hudMargin = 0,
   onSelect,
   onReroll,
   onHover,
@@ -207,20 +213,43 @@ function UpgradeModalInner({
   const headerRuleColor = isSuperior ? 'via-[#FF9D6E]/55' : 'via-[#E8B84B]/50';
   const canReroll = rerolls > 0;
 
+  const clampedScale = Math.max(0.85, Math.min(1.15, hudScale));
+  const invScalePct = clampedScale > 1 ? `${(100 / clampedScale).toFixed(2)}%` : undefined;
+  const backdropStyle: CSSProperties | undefined =
+    hudMargin > 0 ? ({ '--hud-margin': `${hudMargin}px` } as CSSProperties) : undefined;
+  const wrapperStyle: CSSProperties | undefined =
+    hudOpacity < 1 || clampedScale !== 1
+      ? {
+          ...(hudOpacity < 1 ? { opacity: hudOpacity } : {}),
+          ...(clampedScale !== 1
+            ? {
+                transform: `scale(${clampedScale})`,
+                transformOrigin: 'center center',
+                ...(invScalePct ? { width: invScalePct, height: invScalePct } : {}),
+              }
+            : {}),
+        }
+      : undefined;
+
   return (
     <div
       role="dialog"
       aria-modal={isOpen ? 'true' : undefined}
       aria-hidden={!isOpen}
       aria-labelledby="upgrade-modal-title"
+      style={backdropStyle}
       className={
         isOpen
-          ? 'animate-modal-backdrop absolute inset-0 z-30 flex items-center justify-center bg-[#060B14]/88 p-2.5 sm:p-5'
+          ? 'animate-modal-backdrop absolute inset-0 z-30 flex items-center justify-center bg-[#060B14]/88 pl-[calc(max(0.625rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(0.625rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.625rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.625rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(1.25rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(1.25rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(1.25rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(1.25rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]'
           : 'hidden'
       }
     >
       <div
-        className={`animate-modal-panel relative max-h-[94dvh] w-full max-w-[54rem] overflow-y-auto touch-pan-y rounded-sm border bg-[#0B1422] p-4 sm:p-6 ${headerBorderColor}`}
+        className="pointer-events-none flex h-full w-full items-center justify-center"
+        style={wrapperStyle}
+      >
+      <div
+        className={`animate-modal-panel pointer-events-auto relative max-h-[94%] w-full max-w-[54rem] overflow-y-auto touch-pan-y rounded-sm border bg-[#0B1422] p-4 sm:p-6 ${headerBorderColor}`}
       >
         {/* Corner Brackets */}
         <span
@@ -480,6 +509,7 @@ function UpgradeModalInner({
             {t('upgrade.hint')}
           </p>
         </div>
+      </div>
       </div>
     </div>
   );

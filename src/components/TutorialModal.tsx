@@ -1,3 +1,4 @@
+import { CSSProperties } from 'react';
 import { Check, Crosshair, Move, ShieldPlus, Sparkles, Zap } from 'lucide-react';
 import {
   DEFAULT_GAMEPLAY_SETTINGS,
@@ -11,6 +12,9 @@ interface TutorialModalProps {
   open: boolean;
   isTouch: boolean;
   gameplaySettings?: GameplaySettings;
+  hudScale?: number;
+  hudOpacity?: number;
+  hudMargin?: number;
   disableFutureTutorial: boolean;
   onToggleDisableFuture: () => void;
   onConfirm: () => void;
@@ -21,6 +25,9 @@ export function TutorialModal({
   open,
   isTouch,
   gameplaySettings = DEFAULT_GAMEPLAY_SETTINGS,
+  hudScale = 1,
+  hudOpacity = 1,
+  hudMargin = 0,
   disableFutureTutorial,
   onToggleDisableFuture,
   onConfirm,
@@ -39,14 +46,37 @@ export function TutorialModal({
   const shootKeysLabel = formatBindingPair(keyboardControls.shoot, lang);
   const dashKeysLabel = formatBindingPair(keyboardControls.dash, lang);
 
+  const clampedScale = Math.max(0.85, Math.min(1.15, hudScale));
+  const invScalePct = clampedScale > 1 ? `${(100 / clampedScale).toFixed(2)}%` : undefined;
+  const backdropStyle: CSSProperties | undefined =
+    hudMargin > 0 ? ({ '--hud-margin': `${hudMargin}px` } as CSSProperties) : undefined;
+  const wrapperStyle: CSSProperties | undefined =
+    hudOpacity < 1 || clampedScale !== 1
+      ? {
+          ...(hudOpacity < 1 ? { opacity: hudOpacity } : {}),
+          ...(clampedScale !== 1
+            ? {
+                transform: `scale(${clampedScale})`,
+                transformOrigin: 'center center',
+                ...(invScalePct ? { width: invScalePct, height: invScalePct } : {}),
+              }
+            : {}),
+        }
+      : undefined;
+
   return (
     <div
-      className="animate-modal-backdrop absolute inset-0 z-30 flex items-center justify-center bg-[#0B1320]/82 p-3 sm:p-5"
+      className="animate-modal-backdrop absolute inset-0 z-30 flex items-center justify-center bg-[#0B1320]/82 pl-[calc(max(0.75rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(0.75rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.75rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(1.25rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(1.25rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(1.25rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(1.25rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
+      style={backdropStyle}
       role="dialog"
       aria-modal="true"
       aria-labelledby="tutorial-modal-title"
     >
-      <div className="animate-modal-panel flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-[#E8B84B]/45 bg-[#101B2D] shadow-2xl">
+      <div
+        className="pointer-events-none flex h-full w-full items-center justify-center"
+        style={wrapperStyle}
+      >
+      <div className="animate-modal-panel pointer-events-auto flex max-h-[94%] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-[#E8B84B]/45 bg-[#101B2D] shadow-2xl">
         {/* Header */}
         <div className="shrink-0 border-b border-[#E8B84B]/20 bg-[#0B1320]/70 px-4 py-3 sm:px-5">
           <div className="flex items-center justify-between gap-2">
@@ -163,6 +193,7 @@ export function TutorialModal({
             {t('tutorial.startCombat')}
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

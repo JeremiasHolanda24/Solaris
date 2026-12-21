@@ -1,4 +1,4 @@
-import { Profiler, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { CSSProperties, Profiler, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -100,6 +100,7 @@ import {
   GameplaySettings,
   GraphicsQuality,
   GraphicsSettings,
+  HudMode,
   HudSnapshot,
   KeyBindingSlot,
   KeyboardControlSettings,
@@ -155,10 +156,17 @@ function sanitizeFpsLimit(raw: unknown, fallback: FpsLimit): FpsLimit {
   return raw === 0 || raw === 60 || raw === 30 ? raw : fallback;
 }
 
+function sanitizeHudMode(raw: unknown, fallback: HudMode): HudMode {
+  return raw === 'full' || raw === 'compact' || raw === 'minimal' ? raw : fallback;
+}
+
 function cloneDefaultGameplaySettings(): GameplaySettings {
   return {
     screenShake: DEFAULT_GAMEPLAY_SETTINGS.screenShake,
     hudScale: DEFAULT_GAMEPLAY_SETTINGS.hudScale,
+    hudOpacity: DEFAULT_GAMEPLAY_SETTINGS.hudOpacity,
+    hudMode: DEFAULT_GAMEPLAY_SETTINGS.hudMode,
+    hudMargin: DEFAULT_GAMEPLAY_SETTINGS.hudMargin,
     offscreenIndicators: DEFAULT_GAMEPLAY_SETTINGS.offscreenIndicators,
     cockpitDamageFx: DEFAULT_GAMEPLAY_SETTINGS.cockpitDamageFx,
     mobileControls: {
@@ -209,6 +217,9 @@ function loadGameplaySettings(): GameplaySettings {
     return {
       screenShake: clampRange(parsed.screenShake, 0, 1, defaults.screenShake),
       hudScale: clampRange(parsed.hudScale, 0.7, 1.5, defaults.hudScale),
+      hudOpacity: clampRange(parsed.hudOpacity, 0.4, 1.0, defaults.hudOpacity),
+      hudMode: sanitizeHudMode(parsed.hudMode, defaults.hudMode),
+      hudMargin: clampRange(parsed.hudMargin, 0, 32, defaults.hudMargin),
       offscreenIndicators:
         typeof parsed.offscreenIndicators === 'boolean'
           ? parsed.offscreenIndicators
@@ -414,6 +425,8 @@ export default function App() {
   );
   const [showAutoQualityToast, setShowAutoQualityToast] = useState(false);
   const autoQualityToastTimerRef = useRef<number | null>(null);
+  const gameplaySaveTimerRef = useRef<number | null>(null);
+  const pendingGameplaySaveRef = useRef<GameplaySettings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const settingsAutoPausedRef = useRef(false);
   const portraitAutoPausedRef = useRef(false);
@@ -766,6 +779,7 @@ export default function App() {
     if (
       partial.offscreenIndicators !== undefined ||
       partial.cockpitDamageFx !== undefined ||
+      partial.hudMode !== undefined ||
       partial.mobileControls?.fixedSticks !== undefined ||
       partial.keyboardControls !== undefined ||
       partial.graphics !== undefined
@@ -797,18 +811,47 @@ export default function App() {
         setFpsSample((prev) => (prev ? { ...prev, effectiveQuality: nextEffective } : prev));
         setShowAutoQualityToast(false);
       }
-      try {
-        localStorage.setItem(GAMEPLAY_SETTINGS_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage failures
+      pendingGameplaySaveRef.current = next;
+      if (gameplaySaveTimerRef.current !== null) {
+        window.clearTimeout(gameplaySaveTimerRef.current);
       }
+      gameplaySaveTimerRef.current = window.setTimeout(() => {
+        gameplaySaveTimerRef.current = null;
+        const pending = pendingGameplaySaveRef.current;
+        pendingGameplaySaveRef.current = null;
+        if (!pending) return;
+        try {
+          localStorage.setItem(GAMEPLAY_SETTINGS_KEY, JSON.stringify(pending));
+        } catch {
+          // Ignore storage failures
+        }
+      }, 150);
       return next;
     });
   }, []);
 
-  const handleTestSfx = useCallback(() => {
-    audioRef.current?.playShoot(false);
+  useEffect(() => {
+    return () => {
+      if (gameplaySaveTimerRef.current !== null) {
+        window.clearTimeout(gameplaySaveTimerRef.current);
+        gameplaySaveTimerRef.current = null;
+      }
+      const pending = pendingGameplaySaveRef.current;
+      pendingGameplaySaveRef.current = null;
+      if (!pending) return;
+      try {
+        localStorage.setItem(GAMEPLAY_SETTINGS_KEY, JSON.stringify(pending));
+      } catch {
+        // Ignore storage failures
+      }
+    };
   }, []);
+
+  const handleTestSfx = useCallback(() => {
+    const shipId = engineRef.current?.getActiveShipId() ?? hangarData.selectedShip;
+    audioRef.current?.preloadShotSamples(shipId);
+    audioRef.current?.playShoot(false, shipId);
+  }, [hangarData.selectedShip]);
 
   const handleTestVoice = useCallback(() => {
     audioRef.current?.playWarningVoice(true);
@@ -816,6 +859,11 @@ export default function App() {
 
   const handleResetSettings = useCallback(() => {
     audioRef.current?.playUiClick('tab');
+    if (gameplaySaveTimerRef.current !== null) {
+      window.clearTimeout(gameplaySaveTimerRef.current);
+      gameplaySaveTimerRef.current = null;
+    }
+    pendingGameplaySaveRef.current = null;
     if (audioRef.current) {
       const nextMuted = audioRef.current.setMuted(false);
       setMuted(nextMuted);
@@ -856,6 +904,8 @@ export default function App() {
 
   const handleOpenSettings = useCallback(() => {
     audioRef.current?.playUiClick('secondary');
+    const activeShip = engineRef.current?.getActiveShipId() ?? hangarData.selectedShip;
+    audioRef.current?.preloadShotSamples(activeShip);
     if (hud.state === 'PLAYING' || hud.state === 'COUNTDOWN') {
       settingsAutoPausedRef.current = true;
       engineRef.current?.togglePause();
@@ -863,7 +913,7 @@ export default function App() {
       settingsAutoPausedRef.current = false;
     }
     setShowSettings(true);
-  }, [hud.state]);
+  }, [hud.state, hangarData.selectedShip]);
 
   const handleCloseSettings = useCallback(() => {
     audioRef.current?.playUiClick('tab');
@@ -1340,7 +1390,34 @@ export default function App() {
     };
   }, [warningActive, muted]);
 
-  const { mobileControls, keyboardControls, hudScale } = gameplaySettings;
+  const { mobileControls, keyboardControls, hudScale, hudOpacity, hudMode, hudMargin } =
+    gameplaySettings;
+  const menuHudScale = Math.max(0.85, Math.min(1.15, hudScale));
+  const menuInvScalePct = menuHudScale > 1 ? `${(100 / menuHudScale).toFixed(2)}%` : undefined;
+  const menuHudMarginStyle =
+    hudMargin > 0 ? ({ '--hud-margin': `${hudMargin}px` } as CSSProperties) : undefined;
+  const menuPanelStyle: CSSProperties | undefined =
+    hudOpacity < 1 || menuHudScale !== 1
+      ? {
+          ...(hudOpacity < 1 ? { opacity: hudOpacity } : {}),
+          ...(menuHudScale !== 1
+            ? {
+                transform: `scale(${menuHudScale})`,
+                transformOrigin: 'center center',
+                ...(menuInvScalePct ? { width: menuInvScalePct, height: menuInvScalePct } : {}),
+              }
+            : {}),
+        }
+      : undefined;
+  const makeTitleBlockStyle = (origin: string): CSSProperties | undefined =>
+    hudOpacity < 1 || menuHudScale !== 1
+      ? {
+          ...(hudOpacity < 1 ? { opacity: hudOpacity } : {}),
+          ...(menuHudScale !== 1
+            ? { transform: `scale(${menuHudScale})`, transformOrigin: origin }
+            : {}),
+        }
+      : undefined;
   const moveSideCap =
     mobileControls.movePos.x < 0.5 ? t('side.leftCap') : t('side.rightCap');
   const aimSideCap =
@@ -1368,7 +1445,10 @@ export default function App() {
 
       {/* TITLE SCREEN OVERLAY */}
       {isTitle && (
-        <div className="absolute inset-0 z-20 flex flex-col justify-between pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[max(0.85rem,env(safe-area-inset-top))] pb-[max(0.85rem,env(safe-area-inset-bottom))] sm:px-10 sm:py-8 md:p-14">
+        <div
+          className="absolute inset-0 z-20 flex flex-col justify-between pl-[calc(max(1.25rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(1.25rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.85rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.85rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(2.5rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(2.5rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(2rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(2rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] md:pl-[calc(max(3.5rem,env(safe-area-inset-left))+var(--hud-margin,0px))] md:pr-[calc(max(3.5rem,env(safe-area-inset-right))+var(--hud-margin,0px))] md:pt-[calc(max(3.5rem,env(safe-area-inset-top))+var(--hud-margin,0px))] md:pb-[calc(max(3.5rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
+          style={menuHudMarginStyle}
+        >
           {/* Subtle directional scrim for crisp typography over the live 60fps warp-jump canvas */}
           <div
             aria-hidden="true"
@@ -1376,7 +1456,10 @@ export default function App() {
           />
 
           {/* Top-left settings button & fullscreen toggle (>= 44px touch target) */}
-          <div className="relative z-10 flex items-center justify-start gap-2.5">
+          <div
+            className="relative z-10 flex items-center justify-start gap-2.5"
+            style={makeTitleBlockStyle('top left')}
+          >
             <button
               type="button"
               onClick={handleOpenSettings}
@@ -1409,12 +1492,17 @@ export default function App() {
           </div>
 
           {/* Focal Title Lockup & Primary CTA over calm left negative space */}
-          <div className="relative z-10 max-w-md lg:max-w-xl space-y-3 sm:space-y-5">
+          <div
+            className="relative z-10 max-w-md lg:max-w-xl space-y-3 sm:space-y-5"
+            style={makeTitleBlockStyle('left center')}
+          >
             <TitleLockup />
 
-            <p className="max-w-sm sm:max-w-md text-xs sm:text-base leading-relaxed text-[#F4EFE6]/82">
-              {t('title.tagline')}
-            </p>
+            {hudMode !== 'minimal' && (
+              <p className="max-w-sm sm:max-w-md text-xs sm:text-base leading-relaxed text-[#F4EFE6]/82">
+                {t('title.tagline')}
+              </p>
+            )}
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
               {saveSummary && (
@@ -1486,13 +1574,20 @@ export default function App() {
           </div>
 
           {/* Single flat control-hint line adapted to touch vs desktop */}
-          <div className="relative z-10 flex items-center justify-between text-[11px] sm:text-xs text-[#F4EFE6]/65">
-            <p className="tracking-wide">
-              {isTouch
-                ? t('title.hintTouch', { moveSide: moveSideCap, aimSide: aimSideCap })
-                : desktopHintLine}
-            </p>
-          </div>
+          {hudMode === 'full' ? (
+            <div
+              className="relative z-10 flex items-center justify-between text-[11px] sm:text-xs text-[#F4EFE6]/65"
+              style={makeTitleBlockStyle('bottom left')}
+            >
+              <p className="tracking-wide">
+                {isTouch
+                  ? t('title.hintTouch', { moveSide: moveSideCap, aimSide: aimSideCap })
+                  : desktopHintLine}
+              </p>
+            </div>
+          ) : (
+            <div />
+          )}
         </div>
       )}
 
@@ -1545,94 +1640,118 @@ export default function App() {
 
       {/* ACTIVE GAMEPLAY HUD (Low-occlusion, pointer-events-none, landscape safe-area insets) */}
       {!isTitle && !isCutscene && !diagHideHud && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6">
-          {/* Top Perimeter HUD (3-column grid keeps Wave & Overdrive mathematically centered, never remounted on damage) */}
-          <div className="flex flex-col gap-1.5 sm:gap-2">
-            <div className="grid grid-cols-3 items-start gap-2 sm:gap-4">
-              <div className="justify-self-start flex flex-col items-start gap-1 min-w-0 max-w-full">
-                <ScoreComboHud
-                  score={hud.score}
-                  combo={hud.combo}
-                  comboTimerRatio={hud.comboTimerRatio}
-                  highScore={hud.highScore}
-                  hudScale={hudScale}
-                />
-                {hud.upgradesVersion > 0 && (
-                  <UpgradesHud
-                    upgrades={hud.upgrades}
-                    upgradesVersion={hud.upgradesVersion}
+        <>
+          <div
+            className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between pl-[calc(max(1rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(1rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.65rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(1.5rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(1.5rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(1.5rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(1.5rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
+            style={
+              hudMargin > 0 ? ({ '--hud-margin': `${hudMargin}px` } as CSSProperties) : undefined
+            }
+          >
+            {/* Top Perimeter HUD (3-column grid keeps Wave & Overdrive mathematically centered, never remounted on damage) */}
+            <div className="flex flex-col gap-1.5 sm:gap-2">
+              <div className="grid grid-cols-3 items-start gap-2 sm:gap-4">
+                <div className="justify-self-start flex flex-col items-start gap-1 min-w-0 max-w-full">
+                  <ScoreComboHud
+                    score={hud.score}
+                    combo={hud.combo}
+                    comboTimerRatio={hud.comboTimerRatio}
+                    highScore={hud.highScore}
+                    wave={hud.wave}
                     hudScale={hudScale}
+                    hudOpacity={hudOpacity}
+                    hudMode={hudMode}
                   />
-                )}
+                  {hudMode === 'full' && hud.upgradesVersion > 0 && (
+                    <UpgradesHud
+                      upgrades={hud.upgrades}
+                      upgradesVersion={hud.upgradesVersion}
+                      hudScale={hudScale}
+                      hudOpacity={hudOpacity}
+                      hudMode={hudMode}
+                    />
+                  )}
+                </div>
+
+                <WaveOverdriveHud
+                  wave={hud.wave}
+                  overdriveActive={hud.overdriveActive}
+                  overdriveRatio={hud.overdriveRatio}
+                  warningActive={warningActive}
+                  shipId={hud.shipId}
+                  hudScale={hudScale}
+                  hudOpacity={hudOpacity}
+                  hudMode={hudMode}
+                />
+
+                {/* Top-Right: Shields + Progressive Repair Indicator + Audio/Pause controls (>= 44px touch targets on mobile) */}
+                <div className="justify-self-end flex flex-wrap-reverse items-center justify-end gap-2 sm:gap-3 min-w-0 max-w-full">
+                  <ShieldsHullHud
+                    hp={hud.hp}
+                    maxHp={hud.maxHp}
+                    damageFlashRatio={hud.damageFlashRatio}
+                    repairAnimRatio={hud.repairAnimRatio}
+                    repairPulseId={hud.repairPulseId}
+                    hullHealProgress={hud.hullHealProgress}
+                    bastilhaShieldActive={hud.bastilhaShieldActive}
+                    shieldColor={hangarData.shieldColor}
+                    hudScale={hudScale}
+                    hudOpacity={hudOpacity}
+                    hudMode={hudMode}
+                  />
+
+                  {benchmarkView !== 'running' && (
+                    <HudActionButtons
+                      isTouch={isTouch}
+                      isPaused={isPaused}
+                      onOpenSettings={handleOpenSettings}
+                      onTogglePause={handleTogglePause}
+                      onHover={playHover}
+                    />
+                  )}
+                </div>
               </div>
 
-              <WaveOverdriveHud
-                wave={hud.wave}
-                overdriveActive={hud.overdriveActive}
-                overdriveRatio={hud.overdriveRatio}
-                warningActive={warningActive}
-                shipId={hud.shipId}
+              <BossHealthBarHud
+                visible={hud.isBoss && hud.bossKind !== null}
+                bossKind={hud.bossKind}
+                bossHpRatio={hud.bossHpRatio}
+                bossPhase={hud.bossPhase}
                 hudScale={hudScale}
               />
-
-              {/* Top-Right: Shields + Progressive Repair Indicator + Audio/Pause controls (>= 44px touch targets on mobile) */}
-              <div className="justify-self-end flex flex-wrap-reverse items-center justify-end gap-2 sm:gap-3 min-w-0 max-w-full">
-                <ShieldsHullHud
-                  hp={hud.hp}
-                  maxHp={hud.maxHp}
-                  damageFlashRatio={hud.damageFlashRatio}
-                  repairAnimRatio={hud.repairAnimRatio}
-                  repairPulseId={hud.repairPulseId}
-                  hullHealProgress={hud.hullHealProgress}
-                  bastilhaShieldActive={hud.bastilhaShieldActive}
-                  shieldColor={hangarData.shieldColor}
-                  hudScale={hudScale}
-                />
-
-                {benchmarkView !== 'running' && (
-                  <HudActionButtons
-                    isTouch={isTouch}
-                    isPaused={isPaused}
-                    onOpenSettings={handleOpenSettings}
-                    onTogglePause={handleTogglePause}
-                    onHover={playHover}
-                  />
-                )}
-              </div>
             </div>
 
-            <BossHealthBarHud
-              visible={hud.isBoss && hud.bossKind !== null}
-              bossKind={hud.bossKind}
-              bossHpRatio={hud.bossHpRatio}
-              bossPhase={hud.bossPhase}
-              hudScale={hudScale}
-            />
+            {/* Non-blocking Wave Transition Banner (hidden/unmounted in minimal mode) */}
+            {hudMode !== 'minimal' ? (
+              <WaveBannerHud
+                visible={Boolean(hud.waveBanner && isPlaying)}
+                waveBanner={hud.waveBanner ?? ''}
+                hudScale={hudScale}
+                hudOpacity={hudOpacity}
+                hudMode={hudMode}
+              />
+            ) : (
+              <div />
+            )}
+
+            <div />
           </div>
 
-          {/* Non-blocking Wave Transition Banner (pre-mounted cleanly) */}
-          <WaveBannerHud
-            visible={Boolean(hud.waveBanner && isPlaying)}
-            waveBanner={hud.waveBanner ?? ''}
-            hudScale={hudScale}
-          />
-
-          {/* Mobile Thumb-Zone Controls (Only shown on touch devices during active play, hidden in benchmark) */}
-          {isTouch && isPlaying && benchmarkView !== 'running' ? (
-            <MobileControlsHud
-              fixedSticks={mobileControls.fixedSticks}
-              moveSideCap={moveSideCap}
-              aimSideLower={aimSideLower}
-              dashReadyRatio={hud.dashReadyRatio}
-              dashPos={mobileControls.dashPos}
-              dashScale={mobileControls.dashScale}
-              opacity={mobileControls.opacity}
-              onDashPress={handleDashPress}
-            />
-          ) : (
-            <div />
+          {/* Mobile Thumb-Zone Controls (Isolated from hudMargin & hudOpacity so touch targets never move or fade) */}
+          {isTouch && isPlaying && benchmarkView !== 'running' && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-end pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6">
+              <MobileControlsHud
+                fixedSticks={mobileControls.fixedSticks}
+                moveSideCap={moveSideCap}
+                aimSideLower={aimSideLower}
+                dashReadyRatio={hud.dashReadyRatio}
+                dashPos={mobileControls.dashPos}
+                dashScale={mobileControls.dashScale}
+                opacity={mobileControls.opacity}
+                onDashPress={handleDashPress}
+              />
+            </div>
           )}
-        </div>
+        </>
       )}
 
       {/* COUNTDOWN OVERLAY (Loaded on demand, integer 5..1) */}
@@ -1656,6 +1775,9 @@ export default function App() {
             rerolls={hud.upgradeRerolls}
             rerollSeq={hud.upgradeRerollSeq}
             upgrades={hud.upgrades}
+            hudScale={hudScale}
+            hudOpacity={hudOpacity}
+            hudMargin={hudMargin}
             onSelect={handleSelectUpgrade}
             onReroll={handleRerollUpgrades}
             onHover={playHover}
@@ -1665,12 +1787,19 @@ export default function App() {
 
       {/* PAUSE MODAL */}
       {isPaused && !showSettings && !showTutorial && (
-        <div className="animate-modal-backdrop absolute inset-0 z-30 flex items-center justify-center bg-[#0B1320]/78 p-3 sm:p-4">
-          {!showLore ? (
-            <div
-              key="pause-main"
-              className="animate-modal-panel max-h-[88dvh] w-full max-w-sm overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] p-5 sm:p-7 text-center shadow-2xl"
-            >
+        <div
+          className="animate-modal-backdrop absolute inset-0 z-30 flex items-center justify-center bg-[#0B1320]/78 pl-[calc(max(0.75rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(0.75rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.75rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(1rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(1rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(1rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(1rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
+          style={menuHudMarginStyle}
+        >
+          <div
+            className="flex h-full w-full items-center justify-center"
+            style={menuPanelStyle}
+          >
+            {!showLore ? (
+              <div
+                key="pause-main"
+                className="animate-modal-panel max-h-[94%] w-full max-w-sm overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] p-5 sm:p-7 text-center shadow-2xl"
+              >
               <h2 className="font-display text-2xl font-semibold tracking-[0.16em] text-[#F4EFE6]">
                 {t('pause.title')}
               </h2>
@@ -1742,10 +1871,10 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <div
-              key="pause-lore"
-              className="animate-modal-panel flex max-h-[86dvh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] p-4 sm:p-6 shadow-2xl"
-            >
+              <div
+                key="pause-lore"
+                className="animate-modal-panel flex max-h-[94%] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] p-4 sm:p-6 shadow-2xl"
+              >
               {/* Header */}
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#E8B84B]/18 pb-3 sm:pb-4">
                 <button
@@ -1800,12 +1929,16 @@ export default function App() {
                       key={entry.id}
                       className="flex gap-3 sm:gap-4 border-b border-[#E8B84B]/12 pb-3 sm:pb-4 last:border-b-0 last:pb-0"
                     >
-                      <div className="h-14 w-14 sm:h-20 sm:w-20 shrink-0 overflow-hidden rounded-md border border-[#E8B84B]/25 bg-black">
+                      <div className="h-14 w-14 sm:h-20 sm:w-20 shrink-0 overflow-hidden rounded-md border border-[#E8B84B]/25 bg-[#0B1320]">
                         <img
                           src={entry.imageSrc}
                           alt={title}
                           referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover"
+                          className={
+                            entry.imageSrc.endsWith('.webp')
+                              ? 'h-full w-full object-contain p-1'
+                              : 'h-full w-full object-cover'
+                          }
                         />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -1825,6 +1958,7 @@ export default function App() {
               </div>
             </div>
           )}
+          </div>
         </div>
       )}
 
@@ -1862,6 +1996,9 @@ export default function App() {
                 finishedAt: Date.now(),
               }
             }
+            hudScale={hudScale}
+            hudOpacity={hudOpacity}
+            hudMargin={hudMargin}
             onPlayAgain={handleStart}
             onReturnToMenu={handleReturnToTitle}
             onHover={playHover}
@@ -1910,6 +2047,9 @@ export default function App() {
             open={showTutorial}
             isTouch={isTouch}
             gameplaySettings={gameplaySettings}
+            hudScale={hudScale}
+            hudOpacity={hudOpacity}
+            hudMargin={hudMargin}
             disableFutureTutorial={disableFutureTutorial}
             onToggleDisableFuture={handleToggleDisableFutureTutorial}
             onConfirm={handleConfirmTutorial}
@@ -1959,6 +2099,8 @@ export default function App() {
             hangarData={hangarData}
             effectiveQuality={effectiveQuality}
             hudScale={hudScale}
+            hudOpacity={hudOpacity}
+            hudMargin={hudMargin}
             getPreviewCanvas={(shipId: ShipId, skinId: SkinId) =>
               engineRef.current?.getShipPreviewCanvas(shipId, skinId) ?? null
             }
@@ -1989,6 +2131,7 @@ export default function App() {
             onHover={playHover}
             onSelectSound={() => audioRef.current?.playUiClick('tab')}
             onEquipSound={() => audioRef.current?.playHangarEquip()}
+            onFocusShip={(shipId: ShipId) => audioRef.current?.preloadShotSamples(shipId)}
           />
         </Suspense>
       )}
@@ -2002,6 +2145,8 @@ export default function App() {
             effectiveQuality={effectiveQuality}
             fpsLimit={gameplaySettings.graphics.fpsLimit}
             hudScale={hudScale}
+            hudOpacity={hudOpacity}
+            hudMargin={hudMargin}
             progress={benchmarkProgress}
             report={benchmarkReport}
             history={benchmarkHistory}
@@ -2032,6 +2177,8 @@ export default function App() {
             open={saveConfirmMode !== null}
             mode={saveConfirmMode}
             hudScale={hudScale}
+            hudOpacity={hudOpacity}
+            hudMargin={hudMargin}
             onConfirm={handleConfirmSaveDialog}
             onCancel={handleCancelSaveConfirm}
             onHover={playHover}

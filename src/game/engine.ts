@@ -339,14 +339,14 @@ const MARKER_REPAIR = 1 << 16;
 const SPRITE_URLS = {
   PLAYER: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
   PLAYER_FRONT: playerFrontSpriteUrl,
-  SCOUT: '/src/assets/images/solaris_enemy_scout_1795181299986.jpg',
-  STRIKER: '/src/assets/images/solaris_enemy_striker_1795181300757.jpg',
-  BASTION: '/src/assets/images/solaris_enemy_bastion_1795181300327.jpg',
-  SPLITTER: '/src/assets/images/solaris_enemy_splitter.png',
-  WRAITH: '/src/assets/images/solaris_enemy_wraith_1797594193326.jpg',
-  LANCER: '/src/assets/images/solaris_enemy_lancer_1797594193613.jpg',
-  AEGIS: '/src/assets/images/solaris_enemy_aegis_1797594193680.jpg',
-  PRISM: '/src/assets/images/solaris_enemy_prism_1797594193391.jpg',
+  SCOUT: '/src/assets/images/solaris_enemy_scout.webp',
+  STRIKER: '/src/assets/images/solaris_enemy_striker.webp',
+  BASTION: '/src/assets/images/solaris_enemy_bastion.webp',
+  SPLITTER: '/src/assets/images/solaris_enemy_splitter.webp',
+  WRAITH: '/src/assets/images/solaris_enemy_wraith.webp',
+  LANCER: '/src/assets/images/solaris_enemy_lancer.webp',
+  AEGIS: '/src/assets/images/solaris_enemy_aegis.webp',
+  PRISM: '/src/assets/images/solaris_enemy_prism.webp',
 } as const;
 
 type SpritePair = {
@@ -834,6 +834,7 @@ export class SolarisEngine {
     innerHalf: number;
     expandCanvas: HTMLCanvasElement;
     expandHalf: number;
+    combinedLowCanvas: HTMLCanvasElement | null;
   } | null = null;
   private bossHullCacheQuality: EffectiveQuality | null = null;
   private bossHullCacheDpr = 0;
@@ -881,6 +882,8 @@ export class SolarisEngine {
   private readonly particleScratchIndices: number[] = [];
   private readonly offscreenSelectedEnemies: Enemy[] = [];
   private readonly offscreenSelectedScores: number[] = [];
+  private readonly enemyChargeScratch: Enemy[] = [];
+  private readonly enemyHpBarScratch: Enemy[] = [];
   private shockwaves: Shockwave[] = [];
   private shockwaveCursor = 0;
   private readonly dashTrailPool: Array<{
@@ -1605,6 +1608,7 @@ export class SolarisEngine {
     this.hangarData = { ...this.hangarData, selectedShip: shipId };
     this.activeShipId = shipId;
     saveHangarData(this.hangarData);
+    this.audio.preloadShotSamples(shipId);
     this.scheduleSkinWarmQueue();
     this.emitHud();
     return true;
@@ -3334,7 +3338,7 @@ export class SolarisEngine {
     return this.upgrades[id] ?? 0;
   }
 
-  private getActiveShipId(): ShipId {
+  public getActiveShipId(): ShipId {
     return this.isAutomatedTest() && !this.benchmarkActive ? DEFAULT_SHIP_ID : this.activeShipId;
   }
 
@@ -3387,6 +3391,7 @@ export class SolarisEngine {
     }
     this.activeShipId = this.hangarData.selectedShip;
     this.activeSkinId = this.hangarData.selectedSkin;
+    this.audio.preloadShotSamples(this.activeShipId);
     this.resetRunUpgrades();
     this.countdownTimer = 0;
     this.lastCountdownInt = 0;
@@ -3848,7 +3853,7 @@ export class SolarisEngine {
         engine.audio.playCutsceneRiftExit();
       },
       playShootSound(overdrive: boolean) {
-        engine.audio.playShoot(overdrive);
+        engine.audio.playShoot(overdrive, engine.getActiveShipId());
       },
       playSlowMoExplosionSound() {
         engine.audio.playSlowMoExplosion();
@@ -4416,6 +4421,7 @@ export class SolarisEngine {
         : DEFAULT_SKIN_ID;
     this.activeShipId = savedShip;
     this.activeSkinId = savedSkin;
+    this.audio.preloadShotSamples(savedShip);
     this.scheduleSkinWarmQueue();
     this.applyShipBaseStats();
 
@@ -8047,7 +8053,7 @@ export class SolarisEngine {
         }
       }
 
-      this.audio.playShoot(isOverdrive);
+      this.audio.playShoot(isOverdrive, this.getActiveShipId());
       if (this.effectiveQuality !== 'low') {
         this.spawnParticle(
           muzzleX,
@@ -9499,7 +9505,7 @@ export class SolarisEngine {
     }
 
     this.spawnAstrolabeExplosion(ex, ey, PALETTE.coralBright, PALETTE.brass, 'large');
-    this.audio.playEnemyDestroy('large');
+    this.audio.playBossExplosion(isMainBoss);
     this.emitHud();
   }
 
@@ -10877,26 +10883,32 @@ export class SolarisEngine {
       ctx.restore();
     }
 
-    // Outer calibrated meridian ring (cached offscreen sprite)
+    // Outer / middle / inner astrolabe meridian rings
     const oh = astro.outerHalf * zoneScale;
-    ctx.save();
-    ctx.rotate(this.sceneryAnimTime * 0.032);
-    ctx.drawImage(astro.outerCanvas, -oh, -oh, oh * 2, oh * 2);
-    ctx.restore();
+    if (this.effectiveQuality === 'low' && astro.combinedLowCanvas) {
+      // Single axis-aligned blit on low quality (avoids 3 rotated full-height alpha passes/frame)
+      ctx.drawImage(astro.combinedLowCanvas, -oh, -oh, oh * 2, oh * 2);
+    } else {
+      // Outer calibrated meridian ring (cached offscreen sprite)
+      ctx.save();
+      ctx.rotate(this.sceneryAnimTime * 0.032);
+      ctx.drawImage(astro.outerCanvas, -oh, -oh, oh * 2, oh * 2);
+      ctx.restore();
 
-    // Middle counter-rotating dashed meridian ring + orbiting brass pips (cached offscreen sprite)
-    const mh = astro.midHalf * zoneScale;
-    ctx.save();
-    ctx.rotate(-this.sceneryAnimTime * 0.065);
-    ctx.drawImage(astro.midCanvas, -mh, -mh, mh * 2, mh * 2);
-    ctx.restore();
+      // Middle counter-rotating dashed meridian ring + orbiting brass pips (cached offscreen sprite)
+      const mh = astro.midHalf * zoneScale;
+      ctx.save();
+      ctx.rotate(-this.sceneryAnimTime * 0.065);
+      ctx.drawImage(astro.midCanvas, -mh, -mh, mh * 2, mh * 2);
+      ctx.restore();
 
-    // Inner compass dial ring (cached offscreen sprite)
-    const ih = astro.innerHalf * zoneScale;
-    ctx.save();
-    ctx.rotate(this.sceneryAnimTime * 0.1);
-    ctx.drawImage(astro.innerCanvas, -ih, -ih, ih * 2, ih * 2);
-    ctx.restore();
+      // Inner compass dial ring (cached offscreen sprite)
+      const ih = astro.innerHalf * zoneScale;
+      ctx.save();
+      ctx.rotate(this.sceneryAnimTime * 0.1);
+      ctx.drawImage(astro.innerCanvas, -ih, -ih, ih * 2, ih * 2);
+      ctx.restore();
+    }
 
     ctx.restore();
   }
@@ -11015,6 +11027,15 @@ export class SolarisEngine {
       cctx.setLineDash([]);
     });
 
+    let combinedLowCanvas: HTMLCanvasElement | null = null;
+    if (this.effectiveQuality === 'low') {
+      combinedLowCanvas = makeLayer(outerHalf, (cctx) => {
+        cctx.drawImage(outerCanvas, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
+        cctx.drawImage(midCanvas, -midHalf, -midHalf, midHalf * 2, midHalf * 2);
+        cctx.drawImage(innerCanvas, -innerHalf, -innerHalf, innerHalf * 2, innerHalf * 2);
+      });
+    }
+
     const created = {
       minDim: roundedMinDim,
       texScale,
@@ -11027,6 +11048,7 @@ export class SolarisEngine {
       innerHalf,
       expandCanvas,
       expandHalf,
+      combinedLowCanvas,
     };
     this.astrolabeCache = created;
     return created;
@@ -12513,7 +12535,7 @@ export class SolarisEngine {
     const logicalH = 56;
     const originX = 56;
     const originY = 28;
-    const texScale = quality === 'low' ? 1.25 : 1.5;
+    const texScale = quality === 'low' ? 0.85 : quality === 'medium' ? 1.0 : 1.25;
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(logicalW * texScale);
     canvas.height = Math.round(logicalH * texScale);
@@ -12656,7 +12678,7 @@ export class SolarisEngine {
     const logicalH = maxY - minY;
     const originX = -minX;
     const originY = -minY;
-    const texScale = quality === 'low' ? 1.25 : 1.5;
+    const texScale = quality === 'low' ? 0.85 : quality === 'medium' ? 1.0 : 1.25;
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(2, Math.ceil(logicalW * texScale));
@@ -12721,6 +12743,10 @@ export class SolarisEngine {
 
     let transformDirty = false;
     let smoothingDisabled = false;
+    const chargeScratch = this.enemyChargeScratch;
+    const hpBarScratch = this.enemyHpBarScratch;
+    chargeScratch.length = 0;
+    hpBarScratch.length = 0;
 
     for (let b = 0; b < 11; b++) {
       const bucket = this.enemyRenderBuckets[b];
@@ -12775,6 +12801,8 @@ export class SolarisEngine {
         enemyType === 'SPLITTER' ||
         enemyType === 'AEGIS' ||
         enemyType === 'PRISM';
+      const canChargeRing =
+        enemyType === 'BASTION' || enemyType === 'AEGIS' || enemyType === 'PRISM';
 
       for (let i = 0; i < count; i++) {
         const e = bucket[i];
@@ -12809,21 +12837,9 @@ export class SolarisEngine {
           ctx.stroke();
         }
 
-        // Charging telegraph aura for BASTION / AEGIS / PRISM windup
-        if (
-          (enemyType === 'BASTION' || enemyType === 'AEGIS' || enemyType === 'PRISM') &&
-          e.aiState === 'WINDUP'
-        ) {
-          const chargeRatio = Math.max(0, Math.min(1, 1 - e.aiTimer / 0.8));
-          ctx.setTransform(ws, 0, 0, ws, tx, ty);
-          ctx.strokeStyle =
-            enemyType === 'PRISM'
-              ? getAlphaRgba('122, 228, 255', 0.48 + chargeRatio * 0.5)
-              : getAlphaRgba('255, 123, 102', 0.45 + chargeRatio * 0.5);
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          ctx.arc(0, 0, e.radius + 10 - chargeRatio * 6, 0, Math.PI * 2);
-          ctx.stroke();
+        // Defer charging telegraph aura for batched axis-aligned pass
+        if (canChargeRing && e.aiState === 'WINDUP') {
+          chargeScratch.push(e);
         }
 
         if (combinedDefault) {
@@ -12844,21 +12860,7 @@ export class SolarisEngine {
             spriteEntry.logicalH
           );
           if (hasHpBar && e.hp < e.maxHp) {
-            ctx.setTransform(ws, 0, 0, ws, tx, ty);
-            const hpRatio = Math.max(0, e.hp / e.maxHp);
-            const barColor =
-              enemyType === 'SPLITTER'
-                ? PALETTE.teal
-                : enemyType === 'PRISM'
-                  ? PALETTE.cyanBright
-                  : enemyType === 'AEGIS'
-                    ? PALETTE.coralBright
-                    : PALETTE.brass;
-            const bw = e.radius * 1.4;
-            ctx.fillStyle = 'rgba(11, 14, 20, 0.72)';
-            ctx.fillRect(-bw * 0.5, -e.radius - 9, bw, 3.5);
-            ctx.fillStyle = barColor;
-            ctx.fillRect(-bw * 0.5, -e.radius - 9, bw * hpRatio, 3.5);
+            hpBarScratch.push(e);
           }
           continue;
         }
@@ -12884,21 +12886,7 @@ export class SolarisEngine {
           );
 
           if (hasHpBar && e.hp < e.maxHp) {
-            ctx.setTransform(ws, 0, 0, ws, tx, ty);
-            const hpRatio = Math.max(0, e.hp / e.maxHp);
-            const barColor =
-              enemyType === 'SPLITTER'
-                ? PALETTE.teal
-                : enemyType === 'PRISM'
-                  ? PALETTE.cyanBright
-                  : enemyType === 'AEGIS'
-                    ? PALETTE.coralBright
-                    : PALETTE.brass;
-            const bw = e.radius * 1.4;
-            ctx.fillStyle = 'rgba(11, 14, 20, 0.72)';
-            ctx.fillRect(-bw * 0.5, -e.radius - 9, bw, 3.5);
-            ctx.fillStyle = barColor;
-            ctx.fillRect(-bw * 0.5, -e.radius - 9, bw * hpRatio, 3.5);
+            hpBarScratch.push(e);
           }
         } else {
           ctx.setTransform(cosA * ws, sinA * ws, -sinA * ws, cosA * ws, tx, ty);
@@ -12927,6 +12915,51 @@ export class SolarisEngine {
     }
     if (transformDirty) {
       ctx.setTransform(ws, 0, 0, ws, wtX, wtY);
+    }
+
+    // Batched charging telegraph rings (single world transform, no per-enemy state flips)
+    if (chargeScratch.length > 0) {
+      ctx.lineWidth = 2.2;
+      for (let i = 0; i < chargeScratch.length; i++) {
+        const e = chargeScratch[i];
+        const shake = Math.sin(this.ambientTime * 68 + e.id * 17) * 1.75;
+        const chargeRatio = Math.max(0, Math.min(1, 1 - e.aiTimer / 0.8));
+        ctx.strokeStyle =
+          e.type === 'PRISM'
+            ? getAlphaRgba('122, 228, 255', 0.48 + chargeRatio * 0.5)
+            : getAlphaRgba('255, 123, 102', 0.45 + chargeRatio * 0.5);
+        ctx.beginPath();
+        ctx.arc(e.x + shake, e.y + shake, e.radius + 10 - chargeRatio * 6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // Batched enemy HP bars (single world transform; backgrounds first, then fills)
+    if (hpBarScratch.length > 0) {
+      ctx.fillStyle = 'rgba(11, 14, 20, 0.72)';
+      for (let i = 0; i < hpBarScratch.length; i++) {
+        const e = hpBarScratch[i];
+        const shake =
+          e.aiState === 'WINDUP' ? Math.sin(this.ambientTime * 68 + e.id * 17) * 1.75 : 0;
+        const bw = e.radius * 1.4;
+        ctx.fillRect(e.x + shake - bw * 0.5, e.y + shake - e.radius - 9, bw, 3.5);
+      }
+      for (let i = 0; i < hpBarScratch.length; i++) {
+        const e = hpBarScratch[i];
+        const shake =
+          e.aiState === 'WINDUP' ? Math.sin(this.ambientTime * 68 + e.id * 17) * 1.75 : 0;
+        const hpRatio = Math.max(0, e.hp / e.maxHp);
+        const bw = e.radius * 1.4;
+        ctx.fillStyle =
+          e.type === 'SPLITTER'
+            ? PALETTE.teal
+            : e.type === 'PRISM'
+              ? PALETTE.cyanBright
+              : e.type === 'AEGIS'
+                ? PALETTE.coralBright
+                : PALETTE.brass;
+        ctx.fillRect(e.x + shake - bw * 0.5, e.y + shake - e.radius - 9, bw * hpRatio, 3.5);
+      }
     }
   }
 

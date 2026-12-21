@@ -97,7 +97,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Unidade de patrulha rápida desenhada para cercar invasores em curvas fechadas. Frágil isoladamente, torna-se perigosa quando coordena ataques em enxame pelos flancos.',
       en: 'Fast patrol unit built to box intruders in with tight turns. Fragile on its own, it becomes lethal when swarming across your flanks.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_scout_1795181299986.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_scout.webp',
   },
   {
     id: 'sentinel-striker',
@@ -114,7 +114,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Interceptador de lâminas duplas que suspende o voo para calibrar um feixe de mira antes de disparar em linha reta. O melhor contra-ataque é usar o Impulso no instante em que o feixe trava.',
       en: 'Twin-blade interceptor that brakes mid-flight to lock an aiming laser before lunging straight ahead. Trigger your Dash the moment the beam locks on.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_striker_1795181300757.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_striker.webp',
   },
   {
     id: 'sentinel-bastion',
@@ -131,7 +131,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Guardião blindado de longo alcance que orbita o alvo enquanto carrega seu reator central. Dispara esferas energizadas de alto calibre que forçam a Solaris a mudar constantemente de trajetória.',
       en: 'Armored long-range guardian that orbits its target while charging its central reactor. Fires heavy energized spheres that force Solaris to keep shifting course.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_bastion_1795181300327.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_bastion.webp',
   },
   {
     id: 'sentinel-splitter',
@@ -148,7 +148,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Formado por dois cascos crescentes acoplados a um núcleo de engrenagens celestes. Quando sua estrutura colapsa, as metades se separam em dois batedores velozes.',
       en: 'Formed from two crescent shells bound to a celestial gear core. When its frame shatters, both halves split into fast-moving mini scouts.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_splitter.png',
+    imageSrc: '/src/assets/images/solaris_enemy_splitter.webp',
   },
   {
     id: 'sentinel-wraith',
@@ -165,7 +165,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Evolução de segunda geração com asas em crescente e propulsores violeta. Executa aproximações sinuosas em alta velocidade para desviar de rajadas frontais.',
       en: 'Second-generation crescent-wing hunter with violet thrusters. Weaves along tight sinusoidal arcs at high speed to evade head-on volleys.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_wraith_1797594193326.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_wraith.webp',
   },
   {
     id: 'sentinel-lancer',
@@ -182,7 +182,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Sucessor do Investida equipado com canhões duplos de trilho coral. Suspende os propulsores ao travar a mira para disparar duas lanças de plasma em alta velocidade.',
       en: 'Striker successor armed with twin coral rail prongs. Locks its aiming line mid-flight before firing a rapid twin-lance plasma burst.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_lancer_1797594193613.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_lancer.webp',
   },
   {
     id: 'sentinel-aegis',
@@ -199,7 +199,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Plataforma octogonal de latão reforçado que substitui os antigos Bastiões após a 10ª onda. Orbita o combate disparando leques triplos de esferas de plasma.',
       en: 'Heavy octagonal brass dreadnought that replaces older Bastions past Wave 10. Orbits at mid-range and unleashes three-orb plasma spreads.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_aegis_1797594193680.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_aegis.webp',
   },
   {
     id: 'sentinel-prism',
@@ -216,7 +216,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Construído com lâminas de turquesa e um reator astrolábico central. Alterna rajadas em cruz de quatro pontas e colapsa liberando estilhaços de energia pura.',
       en: 'Forged with turquoise diamond blades around a celestial prism core. Alternates four-way cross volleys and shatters into a radial plasma burst on collapse.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_prism_1797594193391.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_prism.webp',
   },
   {
     id: 'boss-sentinel',
@@ -233,7 +233,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Escudo de proa reforçado e canhões duplos calibrados para varreduras em leque. Protege os anéis externos do Astrolábio com disparos de alto calibre.',
       en: 'Reinforced prow shield and twin cannons tuned for wide fan volleys. Guards the outer Astrolabe rings with heavy caliber blasts.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_bastion_1795181300327.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_bastion.webp',
   },
   {
     id: 'boss-reaper',
@@ -250,7 +250,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Estrutura leve e lâminas turquesa projetadas para sequências de três investidas em linha. Deixa um rastro de estilhaços lentos que fecham a fuga.',
       en: 'Lightweight turquoise scythe-frame engineered for triple chained dashes. Leaves slow energy embers across its wake to cut off escape.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_striker_1795181300757.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_striker.webp',
   },
   {
     id: 'boss-prism-mother',
@@ -267,7 +267,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Paira no centro do setor disparando uma cruz de energia em rotação contínua. Ao perder metade do casco, desperta dois Prismas auxiliares.',
       en: 'Hovers at sector center sweeping a rotating four-way cross. At half hull integrity, it awakens two escort Prisms.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_prism_1797594193391.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_prism.webp',
   },
   {
     id: 'boss-dreadnought',
@@ -284,7 +284,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Colosso de três fases armado com baterias em leque, anéis de doze projéteis e propulsores de investida brutal.',
       en: 'Three-phase colossus armed with fan batteries, twelve-shot radial rings, and brutal overdrive lunges.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_aegis_1797594193680.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_aegis.webp',
   },
   {
     id: 'boss-hydra',
@@ -301,7 +301,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Três módulos de artilharia orbitam seu núcleo violeta; a cada fase uma cabeça assume o fogo e convoca Espectros para cercar a Solaris.',
       en: 'Three artillery heads orbit its violet core; each phase wakes another head and summons Wraiths to flank Solaris.',
     },
-    imageSrc: '/src/assets/images/solaris_enemy_wraith_1797594193326.jpg',
+    imageSrc: '/src/assets/images/solaris_enemy_wraith.webp',
   },
   {
     id: 'boss-eclipse',
