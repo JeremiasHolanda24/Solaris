@@ -1678,7 +1678,12 @@ export class SolarisEngine {
     const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     if (this.effectiveQuality === 'low') return 0.7;
     if (this.effectiveQuality === 'medium') return 0.9;
-    return Math.min(deviceDpr, 1.25);
+    const devMem =
+      typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+        : undefined;
+    const highCap = typeof devMem === 'number' && devMem > 0 && devMem <= 2 ? 1.1 : 1.25;
+    return Math.min(deviceDpr, highCap);
   }
 
   private computeBackingMetrics(w: number, h: number): { bw: number; bh: number; scale: number } {
@@ -6609,7 +6614,7 @@ export class SolarisEngine {
   private getMaxActiveParticles(): number {
     if (this.effectiveQuality === 'low') return 68;
     if (this.effectiveQuality === 'medium') return 148;
-    return 256;
+    return 192;
   }
 
   private spawnParticle(
@@ -10247,8 +10252,14 @@ export class SolarisEngine {
       return;
     }
 
-    // Cap rapid-only updates (combo, overdriveRatio, bossHpRatio, timers) to max 10 Hz (>= 100 ms)
-    if (!criticalChanged && now - this.lastHudEmitMs < 100) {
+    // Cap rapid-only updates (combo, overdriveRatio, bossHpRatio, timers) to reduce React commit stalls
+    const devMem =
+      typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+        : undefined;
+    const minRapidIntervalMs =
+      this.benchmarkActive || (typeof devMem === 'number' && devMem > 0 && devMem <= 2) ? 250 : 150;
+    if (!criticalChanged && now - this.lastHudEmitMs < minRapidIntervalMs) {
       this.hudDirty = true;
       return;
     }
@@ -12189,18 +12200,22 @@ export class SolarisEngine {
     const bossAtk = bossKind === 'DREADNOUGHT' ? this.getBossAttackKind(phase, e.patternIndex ?? 0) : 0;
     const miniPat = bossKind === 'SENTINEL' ? (e.patternIndex ?? 0) % 2 : 0;
 
-    // 0. Eclipse gravity zone ring (subtle dashed boundary so player reads pull zone)
+    // 0. Eclipse gravity zone ring (manual segmented arcs avoid setLineDash state flushes)
     if (bossKind === 'ECLIPSE' && !isLow) {
-      ctx.save();
       ctx.globalAlpha = 0.2 + 0.08 * Math.sin(this.ambientTime * 3.0);
       ctx.strokeStyle = PALETTE.bronze;
       ctx.lineWidth = 1.6;
-      ctx.setLineDash([12, 10]);
+      const segs = 36;
+      const step = (Math.PI * 2) / segs;
+      const arcSpan = step * 0.56;
       ctx.beginPath();
-      ctx.arc(0, 0, ECLIPSE_PULL_RADIUS, 0, Math.PI * 2);
+      for (let s = 0; s < segs; s++) {
+        const a0 = s * step;
+        ctx.moveTo(Math.cos(a0) * ECLIPSE_PULL_RADIUS, Math.sin(a0) * ECLIPSE_PULL_RADIUS);
+        ctx.arc(0, 0, ECLIPSE_PULL_RADIUS, a0, a0 + arcSpan);
+      }
       ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
+      ctx.globalAlpha = 1;
     }
 
     // 1. Windup telegraphs & active beams in world space
@@ -12231,12 +12246,13 @@ export class SolarisEngine {
         ctx.setTransform(ct * ws, st * ws, -st * ws, ct * ws, tx, ty);
         ctx.strokeStyle = bossKind === 'REAPER' ? 'rgba(62, 193, 176, 0.8)' : 'rgba(255, 123, 102, 0.7)';
         ctx.lineWidth = 3;
-        ctx.setLineDash([12, 7]);
+        const maxLen = bossKind === 'REAPER' ? 320 : 440;
         ctx.beginPath();
-        ctx.moveTo(r, 0);
-        ctx.lineTo(bossKind === 'REAPER' ? 320 : 440, 0);
+        for (let d = r; d < maxLen; d += 19) {
+          ctx.moveTo(d, 0);
+          ctx.lineTo(Math.min(maxLen, d + 12), 0);
+        }
         ctx.stroke();
-        ctx.setLineDash([]);
         ctx.setTransform(ws, 0, 0, ws, tx, ty);
       } else if (bossKind === 'ECLIPSE') {
         if ((e.bossSubStep ?? 0) === 1) {
@@ -12257,12 +12273,12 @@ export class SolarisEngine {
             ctx.globalAlpha = 0.45 + 0.45 * pulse;
             ctx.strokeStyle = PALETTE.bronze;
             ctx.lineWidth = 2.4;
-            ctx.setLineDash([14, 8]);
             ctx.beginPath();
-            ctx.moveTo(r * 0.6, 0);
-            ctx.lineTo(ECLIPSE_LASER_LENGTH, 0);
+            for (let d = r * 0.6; d < ECLIPSE_LASER_LENGTH; d += 22) {
+              ctx.moveTo(d, 0);
+              ctx.lineTo(Math.min(ECLIPSE_LASER_LENGTH, d + 14), 0);
+            }
             ctx.stroke();
-            ctx.setLineDash([]);
             ctx.globalAlpha = 1;
           }
           ctx.setTransform(ws, 0, 0, ws, tx, ty);
@@ -12348,11 +12364,17 @@ export class SolarisEngine {
         ctx.strokeStyle = isFlashing ? PALETTE.ivory : PALETTE.brass;
         ctx.globalAlpha = 0.85;
         ctx.lineWidth = 1.6;
-        ctx.setLineDash([8, 6]);
+        const innerR = r * 0.76;
+        const segs = 16;
+        const step = (Math.PI * 2) / segs;
+        const arcSpan = step * 0.57;
         ctx.beginPath();
-        ctx.arc(0, 0, r * 0.76, 0, Math.PI * 2);
+        for (let s = 0; s < segs; s++) {
+          const a0 = s * step;
+          ctx.moveTo(Math.cos(a0) * innerR, Math.sin(a0) * innerR);
+          ctx.arc(0, 0, innerR, a0, a0 + arcSpan);
+        }
         ctx.stroke();
-        ctx.setLineDash([]);
         ctx.globalAlpha = 1;
       }
     } else if (!isLow) {
@@ -12832,19 +12854,11 @@ export class SolarisEngine {
                   : enemyType === 'AEGIS'
                     ? PALETTE.coralBright
                     : PALETTE.brass;
-            if (quality !== 'high') {
-              const bw = e.radius * 1.4;
-              ctx.fillStyle = 'rgba(11, 14, 20, 0.72)';
-              ctx.fillRect(-bw * 0.5, -e.radius - 9, bw, 3.5);
-              ctx.fillStyle = barColor;
-              ctx.fillRect(-bw * 0.5, -e.radius - 9, bw * hpRatio, 3.5);
-            } else {
-              ctx.strokeStyle = barColor;
-              ctx.lineWidth = 2.2;
-              ctx.beginPath();
-              ctx.arc(0, 0, e.radius + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * hpRatio);
-              ctx.stroke();
-            }
+            const bw = e.radius * 1.4;
+            ctx.fillStyle = 'rgba(11, 14, 20, 0.72)';
+            ctx.fillRect(-bw * 0.5, -e.radius - 9, bw, 3.5);
+            ctx.fillStyle = barColor;
+            ctx.fillRect(-bw * 0.5, -e.radius - 9, bw * hpRatio, 3.5);
           }
           continue;
         }
@@ -12880,19 +12894,11 @@ export class SolarisEngine {
                   : enemyType === 'AEGIS'
                     ? PALETTE.coralBright
                     : PALETTE.brass;
-            if (quality !== 'high') {
-              const bw = e.radius * 1.4;
-              ctx.fillStyle = 'rgba(11, 14, 20, 0.72)';
-              ctx.fillRect(-bw * 0.5, -e.radius - 9, bw, 3.5);
-              ctx.fillStyle = barColor;
-              ctx.fillRect(-bw * 0.5, -e.radius - 9, bw * hpRatio, 3.5);
-            } else {
-              ctx.strokeStyle = barColor;
-              ctx.lineWidth = 2.2;
-              ctx.beginPath();
-              ctx.arc(0, 0, e.radius + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * hpRatio);
-              ctx.stroke();
-            }
+            const bw = e.radius * 1.4;
+            ctx.fillStyle = 'rgba(11, 14, 20, 0.72)';
+            ctx.fillRect(-bw * 0.5, -e.radius - 9, bw, 3.5);
+            ctx.fillStyle = barColor;
+            ctx.fillRect(-bw * 0.5, -e.radius - 9, bw * hpRatio, 3.5);
           }
         } else {
           ctx.setTransform(cosA * ws, sinA * ws, -sinA * ws, cosA * ws, tx, ty);
@@ -13559,6 +13565,10 @@ export class SolarisEngine {
     const odSheet = this.ensureOverdriveSparkSheet();
     const odFrame = Math.round((this.ambientTime * 4) * (16 / (Math.PI * 2))) & 15;
     const odSrcX = odFrame * odSheet.cellPx;
+    const isLow = this.effectiveQuality === 'low';
+    const isHigh = this.effectiveQuality === 'high';
+    const repairGlow = !isLow ? this.getGlowSprite('#7AE4FF', 20) : null;
+    const repairSprites = this.ensureRepairSparkSprites();
     let transformDirty = false;
 
     for (let i = 0; i < this.sparks.length; i++) {
@@ -13573,23 +13583,13 @@ export class SolarisEngine {
           ctx.setTransform(ws, 0, 0, ws, wtX, wtY);
           transformDirty = false;
         }
-        if (this.effectiveQuality !== 'low') {
+        if (repairGlow) {
           const pulse = 1 + Math.sin(this.ambientTime * 7 + s.x * 0.05) * 0.14;
           const glowR = 17 * pulse;
-          if (this.effectiveQuality === 'high') {
-            const glowSprite = this.getGlowSprite('#7AE4FF', glowR);
-            ctx.globalAlpha = alpha * 0.72;
-            ctx.drawImage(glowSprite, s.x - glowR, s.y - glowR, glowR * 2, glowR * 2);
-          } else {
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
-            ctx.beginPath();
-            ctx.arc(s.x, s.y, glowR, 0, Math.PI * 2);
-            ctx.fill();
-          }
+          ctx.globalAlpha = alpha * (isHigh ? 0.72 : 0.48);
+          ctx.drawImage(repairGlow, s.x - glowR, s.y - glowR, glowR * 2, glowR * 2);
         }
 
-        const { ring, cross } = this.ensureRepairSparkSprites();
         ctx.globalAlpha = alpha;
         ctx.setTransform(
           repairCos * ws,
@@ -13599,10 +13599,10 @@ export class SolarisEngine {
           s.x * ws + wtX,
           s.y * ws + wtY
         );
-        ctx.drawImage(ring, -13, -13, 26, 26);
+        ctx.drawImage(repairSprites.ring, -13, -13, 26, 26);
 
         ctx.setTransform(ws, 0, 0, ws, wtX, wtY);
-        ctx.drawImage(cross, s.x - 7, s.y - 7, 14, 14);
+        ctx.drawImage(repairSprites.cross, s.x - 7, s.y - 7, 14, 14);
       } else {
         if (transformDirty) {
           ctx.setTransform(ws, 0, 0, ws, wtX, wtY);
@@ -13754,7 +13754,7 @@ export class SolarisEngine {
       } else {
         ctx.globalAlpha = alpha;
         const r = Math.max(0.6, pt.size * (0.4 + 0.6 * alpha));
-        if (r <= (isHigh ? 3 : 5) || isLow) {
+        if (r <= (isHigh ? 4.5 : 5) || isLow) {
           ctx.fillStyle = pt.color;
           ctx.fillRect(pt.x - r, pt.y - r, r * 2, r * 2);
         } else {
