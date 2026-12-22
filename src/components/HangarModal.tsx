@@ -36,15 +36,13 @@ const STAT_KEYS = ['hull', 'speed', 'fireRate', 'dash'] as const;
 
 function StatBar({ label, value }: { label: string; value: number }) {
   return (
-    <div className="flex items-center justify-between gap-2 text-[10px]">
-      <span className="shrink-0 uppercase tracking-[0.08em] text-[#C8D0DC]/80">{label}</span>
-      <div className="flex items-center gap-0.5" aria-label={`${label}: ${value}/5`}>
+    <div className="flex min-w-0 items-center justify-between gap-2 text-[10px]">
+      <span className="min-w-0 truncate uppercase tracking-[0.06em] text-[#C8D0DC]/80">{label}</span>
+      <div className="flex w-[52px] shrink-0 items-center gap-0.5" aria-label={`${label}: ${value}/5`}>
         {[1, 2, 3, 4, 5].map((step) => (
           <span
             key={step}
-            className={`h-1.5 w-3 rounded-[1px] ${
-              step <= value ? 'bg-[#E8B84B]' : 'bg-[#2A3A52]'
-            }`}
+            className={`h-1.5 flex-1 rounded-[1px] ${step <= value ? 'bg-[#E8B84B]' : 'bg-[#2A3A52]'}`}
           />
         ))}
       </div>
@@ -386,7 +384,7 @@ function HangarModalInner({
                           }
                         }}
                         onMouseEnter={onHover}
-                        className={`flex min-h-[44px] flex-col rounded-md border p-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[#E8B84B] ${
+                        className={`flex min-h-[44px] min-w-0 flex-col overflow-hidden rounded-md border p-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[#E8B84B] ${
                           selected
                             ? 'border-[#E8B84B] bg-[#16243B]'
                             : 'border-[#F4EFE6]/12 bg-[#101A2C] hover:border-[#E8B84B]/45'
@@ -412,7 +410,7 @@ function HangarModalInner({
                           {t(`ship.${shipId}.desc` as TranslationKey)}
                         </p>
 
-                        <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1">
+                        <div className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 min-[360px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                           <StatBar label={t('hangar.stat.hull')} value={def.bars.hull} />
                           <StatBar label={t('hangar.stat.speed')} value={def.bars.speed} />
                           <StatBar label={t('hangar.stat.fireRate')} value={def.bars.fireRate} />

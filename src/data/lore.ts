@@ -30,7 +30,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Construída com casco de marfim cerâmico e aros de latão calibrado, a Solaris foi enviada ao cinturão externo para reativar os meridianos do Grande Astrolábio. Ao coletar centelhas de energia solar, seu núcleo entra em Sobrecarga e abre passagem pelas defesas orbitais.',
       en: 'Built with a ceramic ivory hull and calibrated brass rings, Solaris was dispatched to the outer belt to reignite the Great Astrolabe meridians. Gathering solar Sparks drives its core into Overdrive, cutting straight through orbital defenses.',
     },
-    imageSrc: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
+    imageSrc: '/src/assets/images/solaris_player_ship.webp',
   },
   {
     id: 'ship-vespa',
@@ -41,7 +41,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Chassi ultraleve que sacrifica casco por velocidade e cadência, convertendo raspões em energia de Sobrecarga.',
       en: 'Ultralight frame trading hull for speed and fire rate, turning near-misses into extra Overdrive charge.',
     },
-    imageSrc: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
+    imageSrc: '/src/assets/images/solaris_player_ship.webp',
   },
   {
     id: 'ship-bastilha',
@@ -52,7 +52,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Blindagem reforçada que absorve um impacto de contato por onda ao custo de manobrabilidade.',
       en: 'Reinforced plating that absorbs one contact hit per wave in exchange for lower agility.',
     },
-    imageSrc: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
+    imageSrc: '/src/assets/images/solaris_player_ship.webp',
   },
   {
     id: 'ship-prisma',
@@ -63,7 +63,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Dispara um leque triplo estreito cujos projéteis laterais rendem pontuação bônus em cada abate.',
       en: 'Fires a narrow triple fan whose angled side bolts grant bonus points on every kill.',
     },
-    imageSrc: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
+    imageSrc: '/src/assets/images/solaris_player_ship.webp',
   },
   {
     id: 'astrolabe-belt',

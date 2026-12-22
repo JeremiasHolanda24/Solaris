@@ -2,6 +2,7 @@ import type { ShipId } from './types';
 
 const MUTE_KEY = 'solaris_muted_v1';
 const AUDIO_SETTINGS_KEY = 'solaris_audio_settings_v1';
+const MUSIC_CUSTOMIZED_KEY = 'solaris_music_customized_v1';
 
 export interface AudioSettings {
   master: number;
@@ -16,7 +17,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   sfx: 0.9,
   voice: 0.5,
   ui: 0.85,
-  music: 0.5,
+  music: 0.7,
 };
 
 export type MusicTrack = 'menu' | 'battle' | 'boss';
@@ -37,7 +38,8 @@ const MUSIC_DUCK_GAIN = 0.62;
 const MUSIC_REPEAT_DUCK_GAIN = 0.78;
 const MUSIC_DUCK_DURATION_SEC = 1.9;
 
-export const SHOT_SAMPLE_GAIN = 1.0;
+export const SHOT_SAMPLE_GAIN = 0.35;
+export const SHOT_MAX_RATIO_TO_MUSIC = 0.6;
 
 const SHOT_SAMPLE_URLS: Partial<Record<ShipId, { normal: string; od: string }>> = {
   SOLARIS: {
@@ -99,7 +101,7 @@ export class GameAudio {
   private uiClickDecodePromise: Promise<AudioBuffer | null> | null = null;
   private uiClickFailed = false;
   private shotSampleGainNode: GainNode | null = null;
-  private shotSampleGainValue = 1;
+  private shotSampleGainValue = SHOT_SAMPLE_GAIN;
   private shotRawPromises: Partial<
     Record<ShipId, { normal: Promise<ArrayBuffer | null>; od: Promise<ArrayBuffer | null> }>
   > = {};
@@ -170,13 +172,24 @@ export class GameAudio {
       const raw = localStorage.getItem(AUDIO_SETTINGS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<AudioSettings>;
+        const musicCustomized = localStorage.getItem(MUSIC_CUSTOMIZED_KEY) === 'true';
+        const shouldMigrateMusic = !musicCustomized && parsed.music === 0.5;
         this.settings = {
           master: clamp01(parsed.master ?? DEFAULT_AUDIO_SETTINGS.master),
           sfx: clamp01(parsed.sfx ?? DEFAULT_AUDIO_SETTINGS.sfx),
           voice: clamp01(parsed.voice ?? DEFAULT_AUDIO_SETTINGS.voice),
           ui: clamp01(parsed.ui ?? DEFAULT_AUDIO_SETTINGS.ui),
-          music: clamp01(parsed.music ?? DEFAULT_AUDIO_SETTINGS.music, DEFAULT_AUDIO_SETTINGS.music),
+          music: shouldMigrateMusic
+            ? DEFAULT_AUDIO_SETTINGS.music
+            : clamp01(parsed.music ?? DEFAULT_AUDIO_SETTINGS.music, DEFAULT_AUDIO_SETTINGS.music),
         };
+        if (shouldMigrateMusic) {
+          try {
+            localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(this.settings));
+          } catch {
+            // Ignore storage failures
+          }
+        }
       }
     } catch {
       this.muted = false;
@@ -197,6 +210,13 @@ export class GameAudio {
   }
 
   public updateSettings(partial: Partial<AudioSettings>): AudioSettings {
+    if (partial.music !== undefined) {
+      try {
+        localStorage.setItem(MUSIC_CUSTOMIZED_KEY, 'true');
+      } catch {
+        // Ignore storage failures
+      }
+    }
     this.settings = {
       master: clamp01(partial.master ?? this.settings.master),
       sfx: clamp01(partial.sfx ?? this.settings.sfx),
@@ -1333,6 +1353,23 @@ export class GameAudio {
     }
   }
 
+  private getEffectiveShotGain(): number {
+    const musicActive =
+      !this.muted &&
+      !this.temporaryMuted &&
+      this.settings.music > 0.001 &&
+      this.activeMusic !== null &&
+      !this.musicPaused &&
+      !this.musicUpgradeLow;
+    if (!musicActive || this.settings.sfx <= 0.001) {
+      return SHOT_SAMPLE_GAIN;
+    }
+    return Math.min(
+      SHOT_SAMPLE_GAIN,
+      SHOT_MAX_RATIO_TO_MUSIC * (this.settings.music / this.settings.sfx)
+    );
+  }
+
   public playShoot(overdrive: boolean, shipId?: ShipId): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -1343,16 +1380,17 @@ export class GameAudio {
     }
     this.lastShootTriggerMs = perfNow;
 
+    const gainScale = this.getEffectiveShotGain();
     const rate = 0.96 + Math.random() * 0.08;
     const sampleSet = shipId ? this.shotBuffers[shipId] : undefined;
     const sampleBuffer = sampleSet ? (overdrive ? sampleSet.od : sampleSet.normal) : undefined;
     if (sampleBuffer) {
-      this.playSfxBuffer(ctx, sampleBuffer, rate, SHOT_SAMPLE_GAIN);
+      this.playSfxBuffer(ctx, sampleBuffer, rate, gainScale);
       return;
     }
 
     const buffer = this.getOrBuildSfxBuffer(ctx, overdrive ? 'shoot_od' : 'shoot_normal');
-    this.playSfxBuffer(ctx, buffer, rate);
+    this.playSfxBuffer(ctx, buffer, rate, gainScale);
   }
 
   public playDash(): void {

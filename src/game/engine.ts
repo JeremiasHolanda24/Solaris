@@ -337,7 +337,7 @@ const MARKER_DAMAGE = 1 << 15;
 const MARKER_REPAIR = 1 << 16;
 
 const SPRITE_URLS = {
-  PLAYER: '/src/assets/images/solaris_player_ship_1795180787643.jpg',
+  PLAYER: '/src/assets/images/solaris_player_ship.webp',
   PLAYER_FRONT: playerFrontSpriteUrl,
   SCOUT: '/src/assets/images/solaris_enemy_scout.webp',
   STRIKER: '/src/assets/images/solaris_enemy_striker.webp',

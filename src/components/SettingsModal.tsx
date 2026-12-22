@@ -7,7 +7,6 @@ import {
   Gauge,
   Keyboard,
   Move,
-  Rocket,
   RotateCcw,
   Settings,
   Smartphone,
@@ -77,7 +76,6 @@ interface SettingsModalProps {
   onPlayTabSound?: () => void;
   onCaptureKeyChange?: (capturing: boolean) => void;
   onOpenBenchmark: () => void;
-  onOpenHangar?: () => void;
 }
 
 interface SmoothSliderRowProps {
@@ -367,7 +365,6 @@ export function SettingsModal({
   onPlayTabSound,
   onCaptureKeyChange,
   onOpenBenchmark,
-  onOpenHangar,
 }: SettingsModalProps) {
   const { lang, setLang, numberLocale, t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
@@ -1128,29 +1125,6 @@ export function SettingsModal({
               </div>
 
               <div className="space-y-2 pt-1">
-                {onOpenHangar && (
-                  <button
-                    type="button"
-                    onClick={onOpenHangar}
-                    onMouseEnter={onHover}
-                    className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-md border border-[#7AE4FF]/35 bg-[#132035] px-3.5 py-2.5 text-left transition-colors hover:border-[#7AE4FF] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7AE4FF] cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Rocket className="h-4 w-4 shrink-0 text-[#7AE4FF]" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[#F4EFE6] truncate">
-                          {t('title.hangar')}
-                        </div>
-                        <div className="text-[10px] text-[#F4EFE6]/60 truncate">
-                          {t('hangar.subtitle')}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="shrink-0 text-xs font-semibold text-[#7AE4FF] whitespace-nowrap">
-                      {t('title.hangar')} ›
-                    </span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={onOpenBenchmark}

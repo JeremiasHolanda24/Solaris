@@ -2081,13 +2081,6 @@ export default function App() {
             onPlayTabSound={handlePlayTabSound}
             onCaptureKeyChange={handleCaptureKeyChange}
             onOpenBenchmark={handleOpenBenchmark}
-            onOpenHangar={() => {
-              audioRef.current?.playUiClick('secondary');
-              const eng = engineRef.current;
-              setHangarData(eng ? eng.getHangarData() : loadHangarData());
-              setShowSettings(false);
-              setShowHangar(true);
-            }}
           />
         </Suspense>
       )}
