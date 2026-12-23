@@ -1,15 +1,14 @@
 import { CSSProperties, memo, useEffect, useMemo, useRef } from 'react';
 import { Award, Rocket, RotateCcw, Trophy } from 'lucide-react';
 import { formatDurationCompact } from '../game/stats';
-import {
-  AchievementId,
-  EnemyType,
-  RunSummaryData,
-  UPGRADE_CATALOG,
-  UpgradeId,
-} from '../game/types';
+import { AchievementId, EnemyType, RunSummaryData } from '../game/types';
 import { TranslationKey, useI18n } from '../i18n';
-import { UPGRADE_VISUALS } from './upgradeVisuals';
+import {
+  UPGRADE_CARD_STYLES,
+  UPGRADE_VISUALS,
+  bossNameKey,
+  getActiveUpgrades,
+} from './upgradeVisuals';
 
 interface GameOverSummaryProps {
   summary: RunSummaryData;
@@ -61,17 +60,10 @@ function GameOverSummaryInner({
     return () => window.removeEventListener('keydown', handleKey, true);
   }, [onPlayAgain, onReturnToMenu]);
 
-  const activeUpgrades = useMemo(() => {
-    const items: Array<{ id: UpgradeId; level: number; maxLevel: number }> = [];
-    for (let i = 0; i < UPGRADE_CATALOG.length; i++) {
-      const def = UPGRADE_CATALOG[i];
-      const lvl = summary.upgrades[def.id] ?? 0;
-      if (lvl > 0) {
-        items.push({ id: def.id, level: lvl, maxLevel: def.maxLevel });
-      }
-    }
-    return items;
-  }, [summary.upgrades]);
+  const { items: activeUpgrades, totalLevels: totalUpgradeLevels } = useMemo(
+    () => getActiveUpgrades(summary.upgrades),
+    [summary.upgrades]
+  );
 
   const causeText = summary.causeEnemyType
     ? t('summary.causeBy', { enemy: t(enemyNameKey(summary.causeEnemyType)) })
@@ -110,7 +102,7 @@ function GameOverSummaryInner({
         className="pointer-events-none flex h-full w-full items-center justify-center"
         style={wrapperStyle}
       >
-      <div className="animate-modal-panel pointer-events-auto flex max-h-[94%] w-full max-w-[540px] flex-col overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/40 bg-[#101B2D] p-4 sm:p-6 shadow-2xl">
+      <div className="animate-modal-panel pointer-events-auto flex max-h-[94%] w-full max-w-[620px] flex-col overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/40 bg-[#101B2D] p-4 sm:p-5 shadow-2xl">
         {/* Header */}
         <div className="text-center">
           {summary.newRecord && (
@@ -237,25 +229,61 @@ function GameOverSummaryInner({
           style={{ animationDelay: '330ms' }}
         >
           <div className="text-[10px] font-semibold tracking-[0.12em] text-[#E8B84B]/80 uppercase">
-            {t('summary.upgrades')}
+            {t('summary.upgrades')} ({totalUpgradeLevels})
           </div>
           {activeUpgrades.length === 0 ? (
             <p className="mt-1 text-[11px] text-[#F4EFE6]/45">{t('summary.noUpgrades')}</p>
           ) : (
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {activeUpgrades.map(({ id, level }) => {
+            <div className="mt-1.5 grid max-h-[34vh] grid-cols-2 gap-1.5 overflow-y-auto overscroll-contain touch-pan-y pr-0.5 sm:grid-cols-3">
+              {activeUpgrades.map(({ id, level, maxLevel, rarity, exclusiveBoss }) => {
                 const meta = UPGRADE_VISUALS[id];
                 const Icon = meta.icon;
+                const style = UPGRADE_CARD_STYLES[rarity];
+                const isMaxed = level >= maxLevel;
+                const levelText =
+                  maxLevel === 1
+                    ? t('summary.upgradeUnique')
+                    : t('summary.upgradeLevel', { level, max: maxLevel });
+
                 return (
                   <div
                     key={id}
-                    title={`${t(meta.nameKey)} · Lv ${level}`}
-                    className="inline-flex items-center gap-1 rounded border border-[#E8B84B]/28 bg-[#132035] px-2 py-1 text-[11px] text-[#F4EFE6]"
+                    className={`flex min-w-0 flex-col gap-1 rounded border p-1.5 sm:p-2 ${style.borderClass}`}
                   >
-                    <Icon className="h-3.5 w-3.5 text-[#E8B84B]" aria-hidden="true" />
-                    <span className="font-mono font-semibold text-[#7AE4FF] tabular-nums">
-                      {level}
-                    </span>
+                    <div className="flex min-w-0 items-start justify-between gap-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${style.iconClass}`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate text-[10.5px] font-semibold leading-tight text-[#F4EFE6]">
+                          {t(meta.nameKey)}
+                        </span>
+                      </div>
+                      <span
+                        className={`shrink-0 font-mono text-[9.5px] font-semibold leading-tight tabular-nums ${style.levelClass}`}
+                      >
+                        {levelText}
+                      </span>
+                    </div>
+                    <p className="line-clamp-2 text-[9.5px] leading-snug text-[#F4EFE6]/68">
+                      {t(meta.descKey)}
+                    </p>
+                    {(isMaxed || exclusiveBoss) && (
+                      <div className="mt-auto flex flex-wrap items-center gap-1 pt-0.5">
+                        {isMaxed && (
+                          <span className="inline-flex items-center rounded-sm border border-[#E8B84B]/55 bg-[#E8B84B]/18 px-1 py-px font-mono text-[8.5px] font-bold tracking-[0.06em] text-[#FFC978] uppercase">
+                            {t('summary.maxLevel')}
+                          </span>
+                        )}
+                        {exclusiveBoss && (
+                          <span className="inline-flex max-w-full items-center gap-0.5 truncate rounded-sm border border-[#F4EFE6]/20 bg-[#0B1320]/70 px-1 py-px text-[8.5px] font-medium text-[#F4EFE6]/82">
+                            <span aria-hidden="true">★</span>
+                            <span className="truncate">{t(bossNameKey(exclusiveBoss))}</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

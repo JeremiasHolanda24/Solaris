@@ -486,6 +486,8 @@ export class SolarisEngine {
 
   private rafId: number | null = null;
   private lastTime = 0;
+  private fpsLimitAccumulatorMs = 0;
+  private fpsLimitLastRafMs = 0;
   private fpsWindowStart = 0;
   private fpsFrameCount = 0;
   private fpsUpdateMsSum = 0;
@@ -611,13 +613,22 @@ export class SolarisEngine {
   private lastLoopErrorLogAt = 0;
   private autoWindowStart = 0;
   private autoFrameCount = 0;
-  private autoLowFpsStreak = 0;
-  private autoHighFpsStreak = 0;
-  private autoUpgradeLocked = false;
+  private autoFrameTimes = new Float32Array(240);
+  private autoFrameTimestamps = new Float64Array(240);
+  private autoFrameSortScratch = new Float32Array(240);
+  private autoFrameWriteIdx = 0;
+  private autoFrameTotal = 0;
+  private autoLastEvalAt = 0;
+  private autoSlowSinceMs = 0;
+  private autoFastSinceMs = 0;
+  private autoCooldownUntil = 0;
+  private pendingAutoQuality: EffectiveQuality | null = null;
   private autoWarmupUntil = 0;
   private width = 1280;
   private height = 720;
   private dpr = 1;
+  private gpuWarmCanvas: HTMLCanvasElement | null = null;
+  private gpuWarmCtx: CanvasRenderingContext2D | null = null;
 
   // Game state
   private state: GameState = 'TITLE_MENU';
@@ -1115,7 +1126,11 @@ export class SolarisEngine {
     onEffectiveQualityChange?: (quality: EffectiveQuality, autoReduced: boolean) => void
   ) {
     this.canvas = canvas;
-    const context = canvas.getContext('2d', { alpha: false });
+    // Keep desynchronized disabled: on Android 10 / Adreno GPUs it breaks swap-chain buffering and drops FPS ~40%
+    const context =
+      canvas.getContext('2d', { alpha: false, desynchronized: false }) ??
+      canvas.getContext('2d', { alpha: false }) ??
+      canvas.getContext('2d');
     if (!context) {
       throw new Error('Could not initialize 2D canvas context');
     }
@@ -1330,10 +1345,30 @@ export class SolarisEngine {
     });
   }
 
+  private warmTextureToGpu(source: CanvasImageSource | null | undefined): void {
+    if (!source || typeof document === 'undefined') return;
+    try {
+      if (!this.gpuWarmCanvas) {
+        const c = document.createElement('canvas');
+        c.width = 1;
+        c.height = 1;
+        this.gpuWarmCanvas = c;
+        this.gpuWarmCtx = c.getContext('2d');
+      }
+      this.gpuWarmCtx?.drawImage(source, 0, 0, 1, 1);
+    } catch {
+      // Ignore transient canvas warm-up failures
+    }
+  }
+
   private loadSpritePair(key: keyof typeof SPRITE_URLS, src: string, maxDim: number): void {
     const img = new Image();
     img.referrerPolicy = 'no-referrer';
-    img.onload = () => {
+    img.decoding = 'async';
+    let processed = false;
+    const handleReady = () => {
+      if (processed || this.destroyed) return;
+      processed = true;
       this.profAsyncMarkers |= MARKER_IMAGE_LOAD;
       const aspect = img.naturalWidth > 0 && img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
       const outW = aspect >= 1 ? maxDim : Math.max(1, Math.round(maxDim * aspect));
@@ -1439,11 +1474,19 @@ export class SolarisEngine {
       }
 
       this.sprites[key] = { normal, flash };
+      this.warmTextureToGpu(normal);
+      this.warmTextureToGpu(flash);
       if (key === 'PLAYER') {
         this.scheduleSkinWarmQueue();
       }
     };
+    img.onload = handleReady;
     img.src = src;
+    if (typeof img.decode === 'function') {
+      img.decode().then(handleReady).catch(() => {
+        // Fallback to onload handler
+      });
+    }
   }
 
   private getSkinCacheKey(shipId: ShipId, skinId: SkinId): string {
@@ -1463,7 +1506,11 @@ export class SolarisEngine {
     this.customShipLoading.add(shipId);
     const img = new Image();
     img.referrerPolicy = 'no-referrer';
-    img.onload = () => {
+    img.decoding = 'async';
+    let processed = false;
+    const handleReady = () => {
+      if (processed || this.destroyed) return;
+      processed = true;
       this.customShipLoading.delete(shipId);
       const maxDim = 256;
       const aspect =
@@ -1487,6 +1534,8 @@ export class SolarisEngine {
         fctx.fillRect(0, 0, outW, outH);
       }
       this.customShipSprites.set(shipId, { normal, flash });
+      this.warmTextureToGpu(normal);
+      this.warmTextureToGpu(flash);
       // Clear cached recolors for this ship so they rebuild with the custom sprite
       for (const skinId of SKIN_IDS) {
         this.skinSpriteCache.delete(this.getSkinCacheKey(shipId, skinId));
@@ -1495,10 +1544,16 @@ export class SolarisEngine {
         this.scheduleSkinWarmQueue();
       }
     };
+    img.onload = handleReady;
     img.onerror = () => {
       this.customShipLoading.delete(shipId);
     };
     img.src = url;
+    if (typeof img.decode === 'function') {
+      img.decode().then(handleReady).catch(() => {
+        // Fallback to onload handler
+      });
+    }
   }
 
   private setSkinCacheEntry(key: string, pair: SpritePairCanvas): void {
@@ -1730,9 +1785,65 @@ export class SolarisEngine {
   private resetAutoQualityWindow(now: number, warmupMs = 0): void {
     this.autoWindowStart = now;
     this.autoFrameCount = 0;
+    this.autoFrameWriteIdx = 0;
+    this.autoFrameTotal = 0;
+    this.autoLastEvalAt = now;
+    this.autoSlowSinceMs = 0;
+    this.autoFastSinceMs = 0;
     if (warmupMs > 0) {
       this.autoWarmupUntil = Math.max(this.autoWarmupUntil, now + warmupMs);
     }
+  }
+
+  private computeAutoQualityP95(now: number): number {
+    const cutoff = now - 3000;
+    const cap = this.autoFrameTimes.length;
+    const count = Math.min(this.autoFrameTotal, cap);
+    let n = 0;
+    for (let i = 0; i < count; i++) {
+      if (this.autoFrameTimestamps[i] >= cutoff) {
+        this.autoFrameSortScratch[n++] = this.autoFrameTimes[i];
+      }
+    }
+    if (n < 12) return 0;
+    // Insertion sort on <= 240 floats (zero heap allocations)
+    for (let i = 1; i < n; i++) {
+      const key = this.autoFrameSortScratch[i];
+      let j = i - 1;
+      while (j >= 0 && this.autoFrameSortScratch[j] > key) {
+        this.autoFrameSortScratch[j + 1] = this.autoFrameSortScratch[j];
+        j--;
+      }
+      this.autoFrameSortScratch[j + 1] = key;
+    }
+    const idx = Math.min(n - 1, Math.floor((n - 1) * 0.95));
+    return this.autoFrameSortScratch[idx];
+  }
+
+  private applyPendingAutoQualityIfReady(now: number): void {
+    const target = this.pendingAutoQuality;
+    if (!target) return;
+    if (this.graphics.quality !== 'auto' || this.isAutomatedTest()) {
+      this.pendingAutoQuality = null;
+      return;
+    }
+    if (target === this.effectiveQuality) {
+      this.pendingAutoQuality = null;
+      return;
+    }
+    if (now < this.autoCooldownUntil) return;
+    const prevRank =
+      this.effectiveQuality === 'high' ? 2 : this.effectiveQuality === 'medium' ? 1 : 0;
+    const nextRank = target === 'high' ? 2 : target === 'medium' ? 1 : 0;
+    const isDowngrade = nextRank < prevRank;
+    this.effectiveQuality = target;
+    this.pendingAutoQuality = null;
+    this.autoCooldownUntil = now + 8000;
+    this.profFrameMarkers |= MARKER_QUALITY;
+    this.pruneCachesForQuality(false);
+    this.resize();
+    this.onEffectiveQualityChange?.(this.effectiveQuality, isDowngrade);
+    this.resetAutoQualityWindow(now, 2000);
   }
 
   private resetFpsStats(now: number): void {
@@ -1839,9 +1950,11 @@ export class SolarisEngine {
     this.scheduleCutscenePreload();
     const nowInit = performance.now();
     this.lastTime = nowInit;
+    this.fpsLimitLastRafMs = nowInit;
+    this.fpsLimitAccumulatorMs = 0;
     this.resetFpsStats(nowInit);
-    this.autoLowFpsStreak = 0;
-    this.autoHighFpsStreak = 0;
+    this.pendingAutoQuality = null;
+    this.autoCooldownUntil = nowInit + 8000;
     this.resetAutoQualityWindow(nowInit, 2000);
 
     const tick = (now: number) => {
@@ -1860,17 +1973,30 @@ export class SolarisEngine {
             return;
           }
           this.lastTime = now;
+          this.fpsLimitLastRafMs = now;
+          this.fpsLimitAccumulatorMs = 0;
           this.fpsLastActiveFrameTime = 0;
           return;
         }
-        const elapsedMs = now - this.lastTime;
+        const rafDeltaMs = this.fpsLimitLastRafMs > 0 ? Math.max(0, now - this.fpsLimitLastRafMs) : 0;
+        this.fpsLimitLastRafMs = now;
         const limit = this.graphics.fpsLimit;
         if (limit > 0) {
-          const minInterval = 1000 / limit;
-          if (elapsedMs < minInterval - 1) {
+          const targetInterval = 1000 / limit;
+          // Accumulator pacing (no setTimeout): clamp long background pauses to avoid catch-up bursts
+          this.fpsLimitAccumulatorMs += Math.min(rafDeltaMs, targetInterval * 2);
+          if (this.fpsLimitAccumulatorMs < targetInterval - 1) {
             return;
           }
+          // Preserve fractional remainder for steady long-term 30/60 Hz pacing
+          this.fpsLimitAccumulatorMs =
+            this.fpsLimitAccumulatorMs >= targetInterval * 2
+              ? 0
+              : Math.max(0, this.fpsLimitAccumulatorMs - targetInterval);
+        } else {
+          this.fpsLimitAccumulatorMs = 0;
         }
+        const elapsedMs = now - this.lastTime;
 
         const frameWallDeltaMs =
           this.fpsLastActiveFrameTime > 0 ? now - this.fpsLastActiveFrameTime : 0;
@@ -2241,70 +2367,58 @@ export class SolarisEngine {
           this.fpsRenderMsSum = 0;
         }
 
-        // Automatic quality scaler: starts at 'medium', upgrades to 'high' if >=59 FPS for 6s (before wave 10),
-        // steps down immediately if <38 FPS over 2s, or after 4s <47 FPS.
+        // Automatic quality scaler (rolling ~3s p95 frame-time window with hysteresis):
+        // - Step down (high->medium->low) when p95 > 33ms sustained for 3s
+        // - Step up (low->medium->high) when p95 < 20ms sustained for 10s
+        // - Minimum 8s cooldown between switches; queued & applied ONLY at wave transition
+        // - Never measures or switches during boss fight, upgrade modal, or pause
         const isHidden = typeof document !== 'undefined' && document.hidden;
+        const isBossWaveActive = this.wave % 5 === 0;
         if (
           this.isAutomatedTest() ||
           this.graphics.quality !== 'auto' ||
           this.state !== 'PLAYING' ||
+          isBossWaveActive ||
           isHidden ||
           now < this.autoWarmupUntil
         ) {
-          this.autoWindowStart = now;
-          this.autoFrameCount = 0;
+          this.autoSlowSinceMs = 0;
+          this.autoFastSinceMs = 0;
         } else {
-          this.autoFrameCount += 1;
-          const autoElapsedMs = now - this.autoWindowStart;
-          if (autoElapsedMs >= 2000) {
-            const avgFps = (this.autoFrameCount * 1000) / autoElapsedMs;
-            if (avgFps < 38 && this.effectiveQuality !== 'low') {
-              this.autoHighFpsStreak = 0;
-              this.autoLowFpsStreak = 0;
-              this.autoUpgradeLocked = true;
-              this.effectiveQuality = this.effectiveQuality === 'high' ? 'medium' : 'low';
-              this.profFrameMarkers |= MARKER_QUALITY;
-              this.pruneCachesForQuality(false);
-              this.resize();
-              this.onEffectiveQualityChange?.(this.effectiveQuality, true);
-              this.resetAutoQualityWindow(now, 1000);
-            } else if (avgFps < 47) {
-              this.autoHighFpsStreak = 0;
-              this.autoLowFpsStreak += 1;
-              if (this.autoLowFpsStreak >= 2 && this.effectiveQuality !== 'low') {
-                this.autoLowFpsStreak = 0;
-                this.autoUpgradeLocked = true;
-                this.effectiveQuality = this.effectiveQuality === 'high' ? 'medium' : 'low';
-                this.profFrameMarkers |= MARKER_QUALITY;
-                this.pruneCachesForQuality(false);
-                this.resize();
-                this.onEffectiveQualityChange?.(this.effectiveQuality, true);
-                this.resetAutoQualityWindow(now, 1000);
+          if (frameWallDeltaMs > 0 && frameWallDeltaMs < 250) {
+            const cap = this.autoFrameTimes.length;
+            this.autoFrameTimes[this.autoFrameWriteIdx] = frameWallDeltaMs;
+            this.autoFrameTimestamps[this.autoFrameWriteIdx] = now;
+            this.autoFrameWriteIdx = (this.autoFrameWriteIdx + 1) % cap;
+            this.autoFrameTotal += 1;
+            this.autoFrameCount += 1;
+          }
+          if (now - this.autoLastEvalAt >= 500) {
+            this.autoLastEvalAt = now;
+            const p95 = this.computeAutoQualityP95(now);
+            if (p95 > 33 && this.effectiveQuality !== 'low') {
+              this.autoFastSinceMs = 0;
+              if (this.autoSlowSinceMs === 0) {
+                this.autoSlowSinceMs = now;
+              } else if (now - this.autoSlowSinceMs >= 3000 && now >= this.autoCooldownUntil) {
+                this.pendingAutoQuality = this.effectiveQuality === 'high' ? 'medium' : 'low';
+                this.autoSlowSinceMs = now;
               }
-            } else if (avgFps >= 59) {
-              this.autoLowFpsStreak = 0;
-              if (
-                !this.autoUpgradeLocked &&
-                this.effectiveQuality === 'medium' &&
-                this.wave < 10 &&
-                this.enemies.length <= 24
-              ) {
-                this.autoHighFpsStreak += 1;
-                if (this.autoHighFpsStreak >= 3) {
-                  this.autoHighFpsStreak = 0;
-                  this.effectiveQuality = 'high';
-                  this.profFrameMarkers |= MARKER_QUALITY;
-                  this.resize();
-                  this.onEffectiveQualityChange?.(this.effectiveQuality, false);
-                  this.resetAutoQualityWindow(now, 1500);
-                }
+            } else if (p95 > 0 && p95 < 20 && this.effectiveQuality !== 'high') {
+              this.autoSlowSinceMs = 0;
+              if (this.autoFastSinceMs === 0) {
+                this.autoFastSinceMs = now;
+              } else if (now - this.autoFastSinceMs >= 10000 && now >= this.autoCooldownUntil) {
+                this.pendingAutoQuality = this.effectiveQuality === 'low' ? 'medium' : 'high';
+                this.autoFastSinceMs = now;
               }
-            } else {
-              this.autoLowFpsStreak = 0;
-              this.autoHighFpsStreak = 0;
+            } else if (p95 > 0) {
+              this.autoSlowSinceMs = 0;
+              this.autoFastSinceMs = 0;
+              if (this.pendingAutoQuality !== null) {
+                this.pendingAutoQuality = null;
+              }
             }
-            this.autoWindowStart = now;
-            this.autoFrameCount = 0;
           }
         }
       } finally {
@@ -2429,7 +2543,7 @@ export class SolarisEngine {
     const targetQuality = options.quality ?? this.effectiveQuality;
     this.graphics = { ...this.graphics, quality: targetQuality };
     this.effectiveQuality = targetQuality;
-    this.autoLowFpsStreak = 0;
+    this.pendingAutoQuality = null;
     this.resize();
     this.onEffectiveQualityChange?.(this.effectiveQuality, false);
 
@@ -2478,7 +2592,7 @@ export class SolarisEngine {
     const targetQuality = options.quality ?? this.effectiveQuality;
     this.graphics = { ...this.graphics, quality: targetQuality };
     this.effectiveQuality = targetQuality;
-    this.autoLowFpsStreak = 0;
+    this.pendingAutoQuality = null;
     this.resize();
     this.onEffectiveQualityChange?.(this.effectiveQuality, false);
 
@@ -2511,7 +2625,7 @@ export class SolarisEngine {
     const targetQuality = this.benchmarkQualities[passIdx];
     this.graphics = { ...this.graphics, quality: targetQuality };
     this.effectiveQuality = targetQuality;
-    this.autoLowFpsStreak = 0;
+    this.pendingAutoQuality = null;
     this.resize();
     this.onEffectiveQualityChange?.(this.effectiveQuality, false);
 
@@ -5141,16 +5255,13 @@ export class SolarisEngine {
       if (this.graphics.quality === 'auto') {
         if (prevQualitySetting !== 'auto') {
           this.effectiveQuality = 'medium';
-          this.autoLowFpsStreak = 0;
-          this.autoHighFpsStreak = 0;
-          this.autoUpgradeLocked = false;
+          this.pendingAutoQuality = null;
           this.resetAutoQualityWindow(performance.now(), 2000);
         }
       } else {
         this.effectiveQuality = this.graphics.quality;
-        this.autoLowFpsStreak = 0;
-        this.autoHighFpsStreak = 0;
-        this.autoUpgradeLocked = false;
+        this.pendingAutoQuality = null;
+        this.resetAutoQualityWindow(performance.now(), 0);
       }
 
       if (this.effectiveQuality !== prevEffective) {
@@ -6357,6 +6468,9 @@ export class SolarisEngine {
   }
 
   private prepareWave(waveNum: number, isReload = false): void {
+    if (!isReload) {
+      this.applyPendingAutoQualityIfReady(performance.now());
+    }
     this.profFrameMarkers |= MARKER_WAVE;
     this.wave = waveNum;
     if (!this.isAutomatedTest()) {
@@ -6374,6 +6488,10 @@ export class SolarisEngine {
 
     const queue: EnemyType[] = [];
     const isBossWave = waveNum % 5 === 0;
+    if (!isBossWave && (waveNum + 1) % 5 === 0) {
+      // Preload upcoming boss sprite 1 wave ahead (with decode + 1x1 GPU warm)
+      this.ensureBossSpriteLoaded(getBossKindForWave(waveNum + 1));
+    }
     if (!this.isAutomatedTest()) {
       this.audio.setMusicUpgradeLow(false);
       this.audio.playMusic(isBossWave ? 'boss' : 'battle', isReload ? 1.0 : 1.2);
@@ -6641,7 +6759,7 @@ export class SolarisEngine {
   }
 
   private getMaxActiveParticles(): number {
-    if (this.effectiveQuality === 'low') return 48;
+    if (this.effectiveQuality === 'low') return 36;
     if (this.effectiveQuality === 'medium') return 85;
     return 110;
   }
@@ -8455,6 +8573,7 @@ export class SolarisEngine {
         }
         if ((this.wave + 1) % 5 === 0) {
           this.audio.preloadMusic('boss');
+          this.ensureBossSpriteLoaded(getBossKindForWave(this.wave + 1));
         }
       } else {
         this.waveCooldown -= dt;
@@ -11686,8 +11805,11 @@ export class SolarisEngine {
 
     const img = new Image();
     img.referrerPolicy = 'no-referrer';
-    img.onload = () => {
-      if (this.destroyed || token !== this.bossSpriteLoadToken) return;
+    img.decoding = 'async';
+    let processed = false;
+    const handleReady = () => {
+      if (processed || this.destroyed || token !== this.bossSpriteLoadToken) return;
+      processed = true;
       this.profAsyncMarkers |= MARKER_IMAGE_LOAD;
       const aspect =
         img.naturalWidth > 0 && img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
@@ -11721,15 +11843,23 @@ export class SolarisEngine {
       fctx.globalCompositeOperation = 'source-over';
 
       this.activeBossSprite = { kind, normal, flash };
+      this.warmTextureToGpu(normal);
+      this.warmTextureToGpu(flash);
       this.loadingBossSpriteKind = null;
       this.releaseBossHullFallbackCache();
     };
+    img.onload = handleReady;
     img.onerror = () => {
       if (token === this.bossSpriteLoadToken) {
         this.loadingBossSpriteKind = null;
       }
     };
     img.src = src;
+    if (typeof img.decode === 'function') {
+      img.decode().then(handleReady).catch(() => {
+        // Fallback to onload handler
+      });
+    }
   }
 
   private ensureBossHullSprite(bossKind: BossKind, phase: number): BossHullCacheEntry | null {
@@ -13741,6 +13871,28 @@ export class SolarisEngine {
     }
     this.getFloatingTextSprite('+1 ESCUDO', '#7AE4FF');
     this.getFloatingTextSprite('+1 CASCO', '#7AE4FF');
+    this.getFloatingTextSprite('+1 HULL', '#7AE4FF');
+    this.getFloatingTextSprite('+150 ESCUDO', '#7AE4FF');
+    this.getFloatingTextSprite('+150 SHIELD', '#7AE4FF');
+    // Pre-warm repair aura glow sprites so first repair never triggers lazy gradient creation/upload
+    this.warmTextureToGpu(this.getGlowSprite('#7AE4FF', 36));
+    this.warmTextureToGpu(this.getGlowSprite('#9CF2FF', 16));
+    this.warmTextureToGpu(this.getShockwaveSprite('#5CE1FF', true).canvas);
+    this.warmTextureToGpu(this.getShockwaveSprite('#5CE1FF', false).canvas);
+    // Upload loaded ship/enemy sprites to GPU via hidden 1x1 canvas
+    const spriteKeys = Object.keys(this.sprites) as Array<keyof typeof SPRITE_URLS>;
+    for (let i = 0; i < spriteKeys.length; i++) {
+      const pair = this.sprites[spriteKeys[i]];
+      if (pair) {
+        this.warmTextureToGpu(pair.normal);
+        this.warmTextureToGpu(pair.flash);
+      }
+    }
+    const activeCustom = this.customShipSprites.get(this.activeShipId);
+    if (activeCustom) {
+      this.warmTextureToGpu(activeCustom.normal);
+      this.warmTextureToGpu(activeCustom.flash);
+    }
   }
 
   private renderBullets(ctx: CanvasRenderingContext2D): void {
@@ -14051,39 +14203,45 @@ export class SolarisEngine {
     const maxX = this.viewMaxX;
     const minY = this.viewMinY;
     const maxY = this.viewMaxY;
+    const isLow = this.effectiveQuality === 'low';
+    const isHigh = this.effectiveQuality === 'high';
 
     ctx.save();
-    if (!this.isLowMemDevice) {
+    if (isHigh && !this.isLowMemDevice) {
       ctx.globalCompositeOperation = 'lighter';
     }
 
-    // 1. Dash trail glows
-    const dashGlow = this.getGlowSprite('#3EC1B0', 24);
-    for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
-      const node = this.dashTrailPool[i];
-      if (!node.active) continue;
-      const glowR = node.radius * 1.15;
-      if (node.x + glowR < minX || node.x - glowR > maxX || node.y + glowR < minY || node.y - glowR > maxY) {
-        continue;
+    // 1. Dash trail glows (skipped on low quality to reduce overdraw)
+    if (!isLow) {
+      const dashGlow = this.getGlowSprite('#3EC1B0', 24);
+      for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
+        const node = this.dashTrailPool[i];
+        if (!node.active) continue;
+        const glowR = node.radius * 1.15;
+        if (node.x + glowR < minX || node.x - glowR > maxX || node.y + glowR < minY || node.y - glowR > maxY) {
+          continue;
+        }
+        const alpha = Math.max(0, node.life / node.maxLife);
+        ctx.globalAlpha = alpha * 0.45;
+        ctx.drawImage(dashGlow, node.x - glowR, node.y - glowR, glowR * 2, glowR * 2);
       }
-      const alpha = Math.max(0, node.life / node.maxLife);
-      ctx.globalAlpha = alpha * 0.45;
-      ctx.drawImage(dashGlow, node.x - glowR, node.y - glowR, glowR * 2, glowR * 2);
     }
 
-    // 2. Large enemy bullet halos
-    const bulletHalo = this.getGlowSprite(PALETTE.coralBright, 28);
-    ctx.globalAlpha = 0.58;
-    for (let i = 0; i < this.bullets.length; i++) {
-      const b = this.bullets[i];
-      if (b.fromPlayer || b.radius < 10) continue;
-      const margin = b.radius * 2.2 + 6;
-      if (b.x + margin < minX || b.x - margin > maxX || b.y + margin < minY || b.y - margin > maxY) {
-        continue;
+    // 2. Large enemy bullet halos (skipped on low quality to reduce overdraw)
+    if (!isLow) {
+      const bulletHalo = this.getGlowSprite(PALETTE.coralBright, 28);
+      ctx.globalAlpha = 0.58;
+      for (let i = 0; i < this.bullets.length; i++) {
+        const b = this.bullets[i];
+        if (b.fromPlayer || b.radius < 10) continue;
+        const margin = b.radius * 2.2 + 6;
+        if (b.x + margin < minX || b.x - margin > maxX || b.y + margin < minY || b.y - margin > maxY) {
+          continue;
+        }
+        const pulse = 1 + Math.sin(this.ambientTime * 11 + b.x * 0.04) * 0.09;
+        const glowRadius = b.radius * 2 * pulse;
+        ctx.drawImage(bulletHalo, b.x - glowRadius, b.y - glowRadius, glowRadius * 2, glowRadius * 2);
       }
-      const pulse = 1 + Math.sin(this.ambientTime * 11 + b.x * 0.04) * 0.09;
-      const glowRadius = b.radius * 2 * pulse;
-      ctx.drawImage(bulletHalo, b.x - glowRadius, b.y - glowRadius, glowRadius * 2, glowRadius * 2);
     }
 
     // 3. Boss & Mini-Boss reactor core glows + windup muzzle glows

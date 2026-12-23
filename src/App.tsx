@@ -1,7 +1,8 @@
-import { CSSProperties, Profiler, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { CSSProperties, Profiler, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
+  ChevronDown,
   Download,
   ExternalLink,
   Maximize2,
@@ -26,7 +27,9 @@ import {
   WaveBannerHud,
   WaveOverdriveHud,
 } from './components/GameHud';
+import { PauseUpgradesList } from './components/PauseUpgradesList';
 import { TitleLockup } from './components/TitleLockup';
+import { getActiveUpgrades } from './components/upgradeVisuals';
 import { LORE_ENTRIES, getLoreText } from './data/lore';
 
 import type { BenchmarkViewState } from './components/BenchmarkModal';
@@ -440,6 +443,11 @@ export default function App() {
   const [fullscreenNotice, setFullscreenNotice] = useState<'preview' | 'unsupported' | null>(null);
   const fullscreenNoticeTimerRef = useRef<number | null>(null);
   const [showLore, setShowLore] = useState(false);
+  const [pauseUpgradesOpen, setPauseUpgradesOpen] = useState(false);
+  const pauseUpgradeTotal = useMemo(
+    () => getActiveUpgrades(hud.upgrades).totalLevels,
+    [hud.upgrades]
+  );
   const [loreTab, setLoreTab] = useState<'mission' | 'sentinels'>('mission');
   const [showTutorial, setShowTutorial] = useState(false);
   const [disableFutureTutorial, setDisableFutureTutorial] = useState(false);
@@ -1798,78 +1806,113 @@ export default function App() {
             {!showLore ? (
               <div
                 key="pause-main"
-                className="animate-modal-panel max-h-[94%] w-full max-w-sm overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] p-5 sm:p-7 text-center shadow-2xl"
+                className="animate-modal-panel flex max-h-[94%] w-full max-w-sm flex-col overflow-y-auto touch-pan-y rounded-lg border border-[#E8B84B]/35 bg-[#101B2D] p-5 text-center shadow-2xl sm:max-w-2xl sm:flex-row sm:gap-5 sm:overflow-hidden sm:p-5 landscape:max-w-2xl landscape:flex-row landscape:gap-4 landscape:overflow-hidden landscape:p-4"
               >
-              <h2 className="font-display text-2xl font-semibold tracking-[0.16em] text-[#F4EFE6]">
-                {t('pause.title')}
-              </h2>
-              <p className="mt-2 text-sm text-[#F4EFE6]/65">
-                {t('pause.status', {
-                  wave: hud.wave,
-                  score: hud.score.toLocaleString(numberLocale),
-                })}
-              </p>
+                <div className="flex min-w-0 flex-col justify-center text-center sm:w-[235px] sm:shrink-0 landscape:w-[230px] landscape:shrink-0">
+                  <h2 className="font-display text-2xl sm:text-2xl landscape:text-xl font-semibold tracking-[0.16em] text-[#F4EFE6]">
+                    {t('pause.title')}
+                  </h2>
+                  <p className="mt-1.5 landscape:mt-1 text-xs sm:text-sm text-[#F4EFE6]/65">
+                    {t('pause.status', {
+                      wave: hud.wave,
+                      score: hud.score.toLocaleString(numberLocale),
+                    })}
+                  </p>
 
-              <div className="mt-6 flex flex-col gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleTogglePause}
-                  onMouseEnter={playHover}
-                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-md bg-[#E8B84B] px-5 text-sm font-semibold text-[#0B1320] transition-colors duration-150 hover:bg-[#F3C966] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4EFE6] whitespace-nowrap cursor-pointer"
-                >
-                  <Play className="h-4 w-4 fill-current" />
-                  {t('pause.resume')}
-                </button>
-                <div className={saveSummary ? 'grid grid-cols-2 gap-2.5' : 'flex'}>
-                  <button
-                    type="button"
-                    onClick={handleSaveGame}
-                    onMouseEnter={playHover}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#3EC1B0]/45 bg-[#132035] px-4 text-sm font-medium text-[#7AE4FF] transition-colors duration-150 hover:border-[#7AE4FF] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7AE4FF] whitespace-nowrap cursor-pointer"
-                  >
-                    <Save className="h-4 w-4" />
-                    {t('save.save')}
-                  </button>
-                  {saveSummary && (
+                  <div className="mt-5 sm:mt-4 landscape:mt-2.5 flex flex-col gap-2 landscape:gap-1.5">
                     <button
                       type="button"
-                      onClick={handleRequestLoad}
+                      onClick={handleTogglePause}
                       onMouseEnter={playHover}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/35 bg-[#132035] px-4 text-sm font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
+                      className="inline-flex min-h-[46px] landscape:min-h-[42px] w-full items-center justify-center gap-2 rounded-md bg-[#E8B84B] px-5 text-sm font-semibold text-[#0B1320] transition-colors duration-150 hover:bg-[#F3C966] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4EFE6] whitespace-nowrap cursor-pointer"
                     >
-                      <Download className="h-4 w-4" />
-                      {t('save.load')}
+                      <Play className="h-4 w-4 fill-current" />
+                      {t('pause.resume')}
                     </button>
-                  )}
+                    <div className={saveSummary ? 'grid grid-cols-2 gap-2 landscape:gap-1.5' : 'flex'}>
+                      <button
+                        type="button"
+                        onClick={handleSaveGame}
+                        onMouseEnter={playHover}
+                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md border border-[#3EC1B0]/45 bg-[#132035] px-3 text-xs sm:text-sm font-medium text-[#7AE4FF] transition-colors duration-150 hover:border-[#7AE4FF] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7AE4FF] whitespace-nowrap cursor-pointer"
+                      >
+                        <Save className="h-4 w-4 shrink-0" />
+                        {t('save.save')}
+                      </button>
+                      {saveSummary && (
+                        <button
+                          type="button"
+                          onClick={handleRequestLoad}
+                          onMouseEnter={playHover}
+                          className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md border border-[#E8B84B]/35 bg-[#132035] px-3 text-xs sm:text-sm font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
+                        >
+                          <Download className="h-4 w-4 shrink-0" />
+                          {t('save.load')}
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleOpenLore}
+                      onMouseEnter={playHover}
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/35 bg-[#132035] px-4 text-xs sm:text-sm font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
+                    >
+                      <BookOpen className="h-4 w-4 shrink-0" />
+                      {t('pause.logs')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRequestNewGame}
+                      onMouseEnter={playHover}
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/25 bg-transparent px-4 text-xs sm:text-sm font-medium text-[#F4EFE6] transition-colors duration-150 hover:border-[#E8B84B] hover:text-[#E8B84B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
+                    >
+                      <RotateCcw className="h-4 w-4 shrink-0" />
+                      {t('pause.restart')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleReturnToTitle}
+                      onMouseEnter={playHover}
+                      className="inline-flex min-h-[40px] w-full items-center justify-center rounded-md text-xs font-medium text-[#F4EFE6]/65 transition-colors duration-150 hover:text-[#F4EFE6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
+                    >
+                      {t('pause.mainMenu')}
+                    </button>
+                  </div>
+
+                  {/* Portrait / narrow collapsible upgrades list */}
+                  <div className="mt-3 border-t border-[#E8B84B]/18 pt-2.5 text-left sm:hidden landscape:hidden">
+                    <button
+                      type="button"
+                      onClick={() => setPauseUpgradesOpen((prev) => !prev)}
+                      aria-expanded={pauseUpgradesOpen}
+                      className="inline-flex min-h-[40px] w-full items-center justify-between gap-2 rounded-md border border-[#E8B84B]/25 bg-[#0B1320]/55 px-3 text-[11px] font-semibold tracking-[0.08em] text-[#E8B84B] uppercase transition-colors hover:border-[#E8B84B]/55 cursor-pointer"
+                    >
+                      <span>{t('pause.upgrades', { count: pauseUpgradeTotal })}</span>
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 transition-transform duration-150 ${
+                          pauseUpgradesOpen ? 'rotate-180' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    {pauseUpgradesOpen && (
+                      <PauseUpgradesList
+                        upgrades={hud.upgrades}
+                        showTitle={false}
+                        className="mt-2 max-h-[34vh]"
+                      />
+                    )}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleOpenLore}
-                  onMouseEnter={playHover}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/35 bg-[#132035] px-5 text-sm font-medium text-[#E8B84B] transition-colors duration-150 hover:border-[#E8B84B] hover:bg-[#182942] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
-                >
-                  <BookOpen className="h-4 w-4" />
-                  {t('pause.logs')}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRequestNewGame}
-                  onMouseEnter={playHover}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#E8B84B]/25 bg-transparent px-5 text-sm font-medium text-[#F4EFE6] transition-colors duration-150 hover:border-[#E8B84B] hover:text-[#E8B84B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  {t('pause.restart')}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleReturnToTitle}
-                  onMouseEnter={playHover}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-md text-xs font-medium text-[#F4EFE6]/65 transition-colors duration-150 hover:text-[#F4EFE6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap cursor-pointer"
-                >
-                  {t('pause.mainMenu')}
-                </button>
+
+                {/* Landscape / wide side-by-side upgrades list */}
+                <div className="hidden min-h-0 flex-1 flex-col overflow-hidden border-l border-[#E8B84B]/18 pl-4 sm:flex landscape:flex">
+                  <PauseUpgradesList
+                    upgrades={hud.upgrades}
+                    className="max-h-[min(calc(100dvh-5.5rem),420px)]"
+                  />
+                </div>
               </div>
-            </div>
           ) : (
               <div
                 key="pause-lore"
