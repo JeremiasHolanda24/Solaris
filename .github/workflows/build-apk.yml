@@ -50,9 +50,9 @@ jobs:
           convert favicon.ico -thumbnail 1024x1024 -alpha on -background none -flatten assets/logo.png
           npm install -D @capacitor/assets --legacy-peer-deps
           npx capacitor-assets generate --android
-      - name: Configurar Tela Cheia Real e Rotação Livre
+      - name: Configurar Tela Cheia Real e Horizontal
         run: |
-          sed -i 's/android:screenOrientation="[^"]*"/android:screenOrientation="fullSensor"/g' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:screenOrientation="[^"]*"/android:screenOrientation="sensorLandscape"/g' android/app/src/main/AndroidManifest.xml
           cat << 'EOF' > android/app/src/main/res/values/styles.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
