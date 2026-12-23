@@ -398,21 +398,6 @@ function isFullscreenApiAvailable(): boolean {
   return Boolean(rootEl.requestFullscreen || rootEl.webkitRequestFullscreen);
 }
 
-async function tryLockLandscape(): Promise<void> {
-  if (typeof window === 'undefined') return;
-  if (!window.matchMedia?.('(pointer: coarse)').matches) return;
-  const orientation = screen.orientation as
-    | { lock?: (mode: string) => Promise<void> }
-    | undefined;
-  if (orientation?.lock) {
-    try {
-      await orientation.lock('landscape');
-    } catch {
-      // Silently ignore unsupported or rejected orientation lock
-    }
-  }
-}
-
 function detectStandalonePwa(): boolean {
   if (typeof window === 'undefined') return false;
   const nav = navigator as Navigator & { standalone?: boolean };
@@ -454,9 +439,6 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(getFullscreenElement()));
   const [fullscreenNotice, setFullscreenNotice] = useState<'preview' | 'unsupported' | null>(null);
   const fullscreenNoticeTimerRef = useRef<number | null>(null);
-  const wasFullscreenRef = useRef<boolean>(Boolean(getFullscreenElement()));
-  const enteringFullscreenRef = useRef<boolean>(false);
-  const firstGestureLockDoneRef = useRef<boolean>(false);
   const [showLore, setShowLore] = useState(false);
   const [loreTab, setLoreTab] = useState<'mission' | 'sentinels'>('mission');
   const [showTutorial, setShowTutorial] = useState(false);
@@ -658,21 +640,9 @@ export default function App() {
   useEffect(() => {
     const syncFullscreen = () => {
       const active = Boolean(getFullscreenElement());
-      const wasActive = wasFullscreenRef.current;
-      wasFullscreenRef.current = active;
       setIsFullscreen(active);
       if (active) {
         setFullscreenNotice(null);
-        if (!wasActive && !enteringFullscreenRef.current) {
-          void tryLockLandscape();
-        }
-      } else if (wasActive) {
-        const orientation = screen.orientation as { unlock?: () => void } | undefined;
-        try {
-          orientation?.unlock?.();
-        } catch {
-          // Ignore orientation unlock failure
-        }
       }
     };
     document.addEventListener('fullscreenchange', syncFullscreen);
@@ -698,16 +668,13 @@ export default function App() {
     }, 6500);
   }, []);
 
-  const tryEnterFullscreen = useCallback(async (options?: { silent?: boolean }) => {
-    const silent = options?.silent === true;
+  const tryEnterFullscreen = useCallback(async () => {
     const doc = document as FullscreenDocument;
     const apiDisabled =
       doc.fullscreenEnabled === false && doc.webkitFullscreenEnabled !== true;
 
     if (apiDisabled || !isFullscreenApiAvailable()) {
-      if (!silent) {
-        triggerFullscreenNotice(isPreview ? 'preview' : 'unsupported');
-      }
+      triggerFullscreenNotice(isPreview ? 'preview' : 'unsupported');
       return;
     }
 
@@ -742,56 +709,27 @@ export default function App() {
       return false;
     };
 
-    enteringFullscreenRef.current = true;
     let entered = Boolean(getFullscreenElement());
-    try {
+    if (!entered) {
+      entered = await requestOnElement(document.documentElement as FullscreenElement);
       if (!entered) {
-        entered = await requestOnElement(document.documentElement as FullscreenElement);
-        if (!entered) {
-          entered = await requestOnElement(rootContainerRef.current as FullscreenElement | null);
-        }
+        entered = await requestOnElement(rootContainerRef.current as FullscreenElement | null);
       }
+    }
 
-      const active = Boolean(getFullscreenElement()) || entered;
-      wasFullscreenRef.current = active;
-      setIsFullscreen(active);
+    const active = Boolean(getFullscreenElement()) || entered;
+    setIsFullscreen(active);
 
-      if (active) {
-        setFullscreenNotice(null);
-        await tryLockLandscape();
-      } else if (!silent) {
-        triggerFullscreenNotice(isPreview ? 'preview' : 'unsupported');
+    if (active) {
+      setFullscreenNotice(null);
+      const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
+      if (orientation?.lock) {
+        await orientation.lock('landscape').catch(() => {});
       }
-    } finally {
-      enteringFullscreenRef.current = false;
+    } else {
+      triggerFullscreenNotice(isPreview ? 'preview' : 'unsupported');
     }
   }, [isPreview, triggerFullscreenNotice]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (!window.matchMedia?.('(pointer: coarse)').matches) return;
-    if (firstGestureLockDoneRef.current) return;
-
-    const handleFirstGesture = () => {
-      if (firstGestureLockDoneRef.current) return;
-      firstGestureLockDoneRef.current = true;
-      window.removeEventListener('pointerdown', handleFirstGesture, { capture: true });
-      window.removeEventListener('touchstart', handleFirstGesture, { capture: true });
-
-      if (!getFullscreenElement() && isFullscreenApiAvailable()) {
-        void tryEnterFullscreen({ silent: true });
-      } else {
-        void tryLockLandscape();
-      }
-    };
-
-    window.addEventListener('pointerdown', handleFirstGesture, { passive: true, capture: true });
-    window.addEventListener('touchstart', handleFirstGesture, { passive: true, capture: true });
-    return () => {
-      window.removeEventListener('pointerdown', handleFirstGesture, { capture: true });
-      window.removeEventListener('touchstart', handleFirstGesture, { capture: true });
-    };
-  }, [tryEnterFullscreen]);
 
   const handleToggleFullscreen = useCallback(async () => {
     const activeEl = getFullscreenElement();
