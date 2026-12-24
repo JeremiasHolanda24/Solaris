@@ -1441,8 +1441,8 @@ export default function App() {
   });
 
   return (
-    <div ref={rootContainerRef} className="fixed inset-0 overflow-hidden bg-[#0B1320]">
-      <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#0B1320] text-[#F4EFE6]">
+    <div ref={rootContainerRef} className="fixed inset-0 h-[100dvh] w-[100dvw] overflow-hidden bg-[#0B1320]">
+      <div className="relative h-full w-full overflow-hidden bg-[#0B1320] text-[#F4EFE6]">
       {/* Isolated 60fps Game Canvas */}
       <div className="absolute inset-0 will-change-transform">
         <canvas
@@ -1454,7 +1454,7 @@ export default function App() {
       {/* TITLE SCREEN OVERLAY */}
       {isTitle && (
         <div
-          className="absolute inset-0 z-20 flex flex-col justify-between pl-[calc(max(1.25rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(1.25rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.85rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.85rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(2.5rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(2.5rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(2rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(2rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] md:pl-[calc(max(3.5rem,env(safe-area-inset-left))+var(--hud-margin,0px))] md:pr-[calc(max(3.5rem,env(safe-area-inset-right))+var(--hud-margin,0px))] md:pt-[calc(max(3.5rem,env(safe-area-inset-top))+var(--hud-margin,0px))] md:pb-[calc(max(3.5rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
+          className="absolute inset-0 z-20 flex flex-col justify-between overflow-hidden pl-[calc(max(1.25rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(1.25rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.85rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.85rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(2.5rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(2.5rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(2rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(2rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] md:pl-[calc(max(3.5rem,env(safe-area-inset-left))+var(--hud-margin,0px))] md:pr-[calc(max(3.5rem,env(safe-area-inset-right))+var(--hud-margin,0px))] md:pt-[calc(max(3.5rem,env(safe-area-inset-top))+var(--hud-margin,0px))] md:pb-[calc(max(3.5rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
           style={menuHudMarginStyle}
         >
           {/* Subtle directional scrim for crisp typography over the live 60fps warp-jump canvas */}

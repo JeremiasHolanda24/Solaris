@@ -50,9 +50,9 @@ jobs:
           convert favicon.ico -thumbnail 1024x1024 -alpha on -background none -flatten assets/logo.png
           npm install -D @capacitor/assets --legacy-peer-deps
           npx capacitor-assets generate --android
-      - name: Configurar Tela Cheia Real e Rotação Livre
+      - name: Configurar Tela Cheia Real e Horizontal
         run: |
-          sed -i 's/android:screenOrientation="[^"]*"/android:screenOrientation="fullSensor"/g' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:screenOrientation="[^"]*"/android:screenOrientation="sensorLandscape"/g' android/app/src/main/AndroidManifest.xml
           cat << 'EOF' > android/app/src/main/res/values/styles.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -62,12 +62,57 @@ jobs:
                   <item name="android:windowBackground">#0B1320</item>
                   <item name="android:statusBarColor">@android:color/transparent</item>
                   <item name="android:navigationBarColor">@android:color/transparent</item>
+                  <item name="android:enforceNavigationBarContrast">false</item>
               </style>
               <style name="AppTheme.NoActionBarLaunch" parent="AppTheme">
                   <item name="android:background">#0B1320</item>
               </style>
           </resources>
           EOF
+
+      - name: Tela cheia imersiva (MainActivity)
+        run: |
+          TARGET_DIR="android/app/src/main/java/com/solaris/jogo"
+          if [ ! -d "$TARGET_DIR" ]; then
+            echo "Erro: diretório $TARGET_DIR não encontrado."
+            ls -la android/app/src/main/java/com/solaris/ 2>/dev/null || ls -la android/app/src/main/java/ 2>/dev/null || ls -la android/app/src/main/
+            exit 1
+          fi
+          cat << 'EOF' > "$TARGET_DIR/MainActivity.java"
+          package com.solaris.jogo;
+
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  immersive();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) immersive();
+              }
+
+              private void immersive() {
+                  WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+                  WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  if (c != null) {
+                      c.hide(WindowInsetsCompat.Type.systemBars());
+                      c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                  }
+              }
+          }
+          EOF
+          ls -la "$TARGET_DIR"
 
       - name: Compilar APK
         run: |
