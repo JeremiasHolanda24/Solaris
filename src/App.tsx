@@ -510,6 +510,11 @@ export default function App() {
 
     const audio = new GameAudio();
     audioRef.current = audio;
+    const isNative = isNativeApp();
+    if (isNative) {
+      audio.unlock();
+      void audio.resume();
+    }
     setMuted(audio.isMuted());
     setAudioSettings(audio.getSettings());
 
@@ -592,6 +597,29 @@ export default function App() {
     window.addEventListener('resize', onOrientationOrResize);
     window.addEventListener('orientationchange', onOrientationOrResize);
 
+    const onNativeAudioVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void audio.resume();
+      }
+    };
+    const onNativeAudioFocus = () => {
+      void audio.resume();
+    };
+    let nativeResumeTimer400: number | null = null;
+    let nativeResumeTimer1500: number | null = null;
+    if (isNative) {
+      document.addEventListener('visibilitychange', onNativeAudioVisibility);
+      window.addEventListener('focus', onNativeAudioFocus);
+      nativeResumeTimer400 = window.setTimeout(() => {
+        void audio.resume();
+        nativeResumeTimer400 = null;
+      }, 400);
+      nativeResumeTimer1500 = window.setTimeout(() => {
+        void audio.resume();
+        nativeResumeTimer1500 = null;
+      }, 1500);
+    }
+
     const idleWin = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
@@ -620,6 +648,18 @@ export default function App() {
       window.removeEventListener('touchstart', onFirstTouch);
       window.removeEventListener('resize', onOrientationOrResize);
       window.removeEventListener('orientationchange', onOrientationOrResize);
+      if (isNative) {
+        document.removeEventListener('visibilitychange', onNativeAudioVisibility);
+        window.removeEventListener('focus', onNativeAudioFocus);
+        if (nativeResumeTimer400 !== null) {
+          window.clearTimeout(nativeResumeTimer400);
+          nativeResumeTimer400 = null;
+        }
+        if (nativeResumeTimer1500 !== null) {
+          window.clearTimeout(nativeResumeTimer1500);
+          nativeResumeTimer1500 = null;
+        }
+      }
       if (idleId !== null && typeof idleWin.cancelIdleCallback === 'function') {
         idleWin.cancelIdleCallback(idleId);
       }
