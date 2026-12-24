@@ -52,7 +52,18 @@ jobs:
           npx capacitor-assets generate --android
       - name: Configurar Tela Cheia Real e Horizontal
         run: |
-          sed -i 's/android:screenOrientation="[^"]*"/android:screenOrientation="sensorLandscape"/g' android/app/src/main/AndroidManifest.xml
+          python3 - << 'PY'
+          import re
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          s = re.sub(r'\s+android:screenOrientation="[^"]*"', '', s)
+          s, n = re.subn(r'(<activity\b)', r'\1\n            android:screenOrientation="sensorLandscape"', s, count=1)
+          if n != 1:
+              raise SystemExit('ERRO: não achei <activity> no AndroidManifest')
+          if 'configChanges' not in s:
+              s = s.replace('<activity', '<activity\n            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|navigation|density"', 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
           cat << 'EOF' > android/app/src/main/res/values/styles.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -69,6 +80,12 @@ jobs:
               </style>
           </resources>
           EOF
+
+      - name: Verificar sensorLandscape no AndroidManifest
+        run: |
+          grep -q 'android:screenOrientation="sensorLandscape"' android/app/src/main/AndroidManifest.xml || { echo "sensorLandscape NÃO aplicado"; cat android/app/src/main/AndroidManifest.xml; exit 1; }
+          echo "sensorLandscape aplicado com sucesso:"
+          cat android/app/src/main/AndroidManifest.xml
 
       - name: Tela cheia imersiva (MainActivity)
         run: |
