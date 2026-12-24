@@ -371,8 +371,19 @@ function detectPreviewIframe(): boolean {
   }
 }
 
+function isNativeApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    return Boolean(cap?.isNativePlatform?.());
+  } catch {
+    return false;
+  }
+}
+
 function checkNeedsLandscape(): boolean {
   if (typeof window === 'undefined') return false;
+  if (isNativeApp()) return false;
   return (
     window.innerHeight > window.innerWidth &&
     (detectTouchDevice() || window.innerWidth < 900)
@@ -439,6 +450,7 @@ export default function App() {
   const [needsLandscape, setNeedsLandscape] = useState<boolean>(checkNeedsLandscape);
   const [isPreview] = useState<boolean>(detectPreviewIframe);
   const [isStandalonePwa] = useState<boolean>(detectStandalonePwa);
+  const [isNativeApk] = useState(isNativeApp);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(getFullscreenElement()));
   const [fullscreenNotice, setFullscreenNotice] = useState<'preview' | 'unsupported' | null>(null);
   const fullscreenNoticeTimerRef = useRef<number | null>(null);
@@ -677,6 +689,7 @@ export default function App() {
   }, []);
 
   const tryEnterFullscreen = useCallback(async () => {
+    if (isNativeApk) return;
     const doc = document as FullscreenDocument;
     const apiDisabled =
       doc.fullscreenEnabled === false && doc.webkitFullscreenEnabled !== true;
@@ -737,9 +750,10 @@ export default function App() {
     } else {
       triggerFullscreenNotice(isPreview ? 'preview' : 'unsupported');
     }
-  }, [isPreview, triggerFullscreenNotice]);
+  }, [isNativeApk, isPreview, triggerFullscreenNotice]);
 
   const handleToggleFullscreen = useCallback(async () => {
+    if (isNativeApk) return;
     const activeEl = getFullscreenElement();
     if (activeEl) {
       const doc = document as FullscreenDocument;
@@ -762,7 +776,7 @@ export default function App() {
       return;
     }
     await tryEnterFullscreen();
-  }, [tryEnterFullscreen]);
+  }, [isNativeApk, tryEnterFullscreen]);
 
   const playHover = useCallback(() => {
     audioRef.current?.playUiHover();
@@ -1477,7 +1491,7 @@ export default function App() {
             >
               <Settings className="h-[18px] w-[18px] transition-transform duration-200 group-hover:rotate-45" />
             </button>
-            {!isStandalonePwa && (
+            {!isStandalonePwa && !isNativeApk && (
               <button
                 type="button"
                 onClick={() => {
@@ -2335,7 +2349,7 @@ export default function App() {
             {t('rotate.description')}
           </p>
 
-          {!isStandalonePwa && (
+          {!isStandalonePwa && !isNativeApk && (
             <button
               type="button"
               onClick={() => {
