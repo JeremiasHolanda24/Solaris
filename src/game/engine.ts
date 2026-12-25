@@ -363,6 +363,10 @@ const BIOME_NEBULA_POOLS: readonly (readonly number[])[] = [
 // Tempo máximo (ms) que a música do menu espera o aquecimento de caches terminar.
 const TITLE_MUSIC_MAX_WAIT_MS = 4000;
 
+// Salto de bioma (hiperespaço) ao mudar de cenário: carga, clarão (troca escondida) e chegada.
+const BIOME_JUMP_PEAK_SEC = 1.0;
+const BIOME_JUMP_TOTAL_SEC = 2.4;
+
 export class SolarisEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -590,6 +594,8 @@ export class SolarisEngine {
   private onSaveChanged?: (summary: SaveSummary | null) => void;
   private onAchievementUnlocked?: (id: AchievementId) => void;
   private sceneryBiome = -1;
+  private biomeJumpT = -1; // <0 = inativo
+  private biomeJumpPending = false; // cenário novo ainda não aplicado
   private onRunComplete?: (summary: RunSummaryData) => void;
 
   // Run-level counters (zero per-frame allocations)
@@ -4390,6 +4396,8 @@ export class SolarisEngine {
     this.waveCooldown = 0;
     this.spawnTimer = 0;
     this.dashTrailSpawnAccum = 0;
+    this.biomeJumpT = -1;
+    this.biomeJumpPending = false;
 
     this.playerDying = false;
     this.playerDetonated = false;
@@ -6371,8 +6379,14 @@ export class SolarisEngine {
     }
     this.profFrameMarkers |= MARKER_WAVE;
     this.wave = waveNum;
+    let startBiomeJump = false;
     if (!this.isAutomatedTest() && this.getBiomeIndex() !== this.sceneryBiome) {
-      this.generateCombatScenery();
+      if (!isReload && waveNum > 1 && this.sceneryBiome >= 0) {
+        // Troca com animação de salto: o cenário novo é aplicado no pico do clarão.
+        startBiomeJump = true;
+      } else {
+        this.generateCombatScenery();
+      }
     }
     if (!this.isAutomatedTest()) {
       if (waveNum > this.runMaxWave) this.runMaxWave = waveNum;
@@ -6499,6 +6513,13 @@ export class SolarisEngine {
     } else {
       this.waveBanner = this.formatWaveBanner(waveNum);
       this.waveBannerTimer = 1.9;
+    }
+    if (startBiomeJump) {
+      this.biomeJumpT = 0;
+      this.biomeJumpPending = true;
+      // Inimigos só aparecem depois da chegada ao bioma novo.
+      this.spawnTimer = Math.max(this.spawnTimer, BIOME_JUMP_TOTAL_SEC - 0.2);
+      this.audio.playBiomeJump();
     }
     this.emitHud();
     if (!isReload) {
@@ -7411,6 +7432,18 @@ export class SolarisEngine {
       if (this.waveBannerTimer <= 0) {
         this.waveBanner = null;
         this.emitHud();
+      }
+    }
+
+    if (this.biomeJumpT >= 0) {
+      this.biomeJumpT += dt;
+      if (this.biomeJumpPending && this.biomeJumpT >= BIOME_JUMP_PEAK_SEC) {
+        this.biomeJumpPending = false;
+        this.generateCombatScenery();
+      }
+      if (this.biomeJumpT >= BIOME_JUMP_TOTAL_SEC) {
+        this.biomeJumpT = -1;
+        this.biomeJumpPending = false;
       }
     }
 
@@ -10588,6 +10621,73 @@ export class SolarisEngine {
       ctx.drawImage(vigCanvas, 0, 0, w, h);
       ctx.globalAlpha = 1;
     }
+
+    if (this.biomeJumpT >= 0) {
+      this.renderBiomeJump(ctx, w, h);
+    }
+  }
+
+  /** Efeito de salto de bioma: faixas de luz saindo do centro (aceleram, clarão, desaceleram). */
+  private renderBiomeJump(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const t = this.biomeJumpT;
+    const peak = BIOME_JUMP_PEAK_SEC;
+    // Intensidade das faixas: sobe até o pico e desce na chegada.
+    const raw = t < peak ? t / peak : 1 - (t - peak) / (BIOME_JUMP_TOTAL_SEC - peak);
+    const k = Math.max(0, Math.min(1, raw));
+    const L = t < peak ? k * k : Math.pow(k, 1.6);
+    // Clarão em torno do pico.
+    let flash = 0;
+    if (t >= peak - 0.2 && t < peak) flash = (t - (peak - 0.2)) / 0.2;
+    else if (t >= peak && t < peak + 0.6) flash = 1 - (t - peak) / 0.6;
+    flash = Math.max(0, Math.min(1, flash));
+
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const maxR = Math.hypot(w, h) * 0.56;
+
+    ctx.save();
+    // Escurece levemente para destacar o túnel.
+    if (L > 0.01) {
+      ctx.fillStyle = `rgba(8, 12, 28, ${(0.42 * L).toFixed(3)})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    const quality = this.effectiveQuality;
+    const total = this.warpStreaks.length;
+    const limit = Math.max(
+      1,
+      Math.round(total * (quality === 'low' ? 0.22 : quality === 'medium' ? 0.5 : 0.78))
+    );
+    if (L > 0.02) {
+      if (quality === 'high') ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+      for (let i = 0; i < limit; i++) {
+        const ws = this.warpStreaks[i];
+        const phase = (ws.z + t * ws.speed * 0.9) % 1;
+        const head = maxR * Math.pow(phase, 1.45);
+        const len = (14 + ws.speed * maxR * 0.2) * L * (0.25 + phase);
+        const tail = Math.max(0, head - len);
+        const alpha = Math.min(1, phase * 3.2) * Math.min(1, (1 - phase) * 2.4) * (0.35 + 0.65 * L);
+        if (alpha <= 0.02) continue;
+        const cosA = Math.cos(ws.angle);
+        const sinA = Math.sin(ws.angle);
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = ws.color;
+        ctx.lineWidth = ws.thickness * (0.6 + phase * (0.9 + L));
+        ctx.beginPath();
+        ctx.moveTo(cx + cosA * tail, cy + sinA * tail);
+        ctx.lineTo(cx + cosA * head, cy + sinA * head);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    if (flash > 0.01) {
+      ctx.fillStyle = `rgba(255, 246, 232, ${(0.95 * flash).toFixed(3)})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
   }
 
   private renderBackdrop(ctx: CanvasRenderingContext2D, w: number, h: number): void {

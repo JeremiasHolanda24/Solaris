@@ -2333,6 +2333,62 @@ export class GameAudio {
     chime.stop(now + 0.5);
   }
 
+  /** Salto de bioma: carga ascendente (1,0 s), clarão com impacto grave e chegada suave. */
+  public playBiomeJump(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const peak = now + 1.0;
+    const sfx = this.getBus('sfx');
+
+    // Varredura de carga: serrilhada filtrada subindo
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const oscGain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(70, now);
+    osc.frequency.exponentialRampToValueAtTime(620, peak);
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(260, now);
+    filter.frequency.exponentialRampToValueAtTime(5200, peak);
+    oscGain.gain.setValueAtTime(0.0001, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.085, peak - 0.06);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, peak + 0.55);
+    osc.connect(filter);
+    filter.connect(oscGain);
+    oscGain.connect(sfx);
+    osc.start(now);
+    osc.stop(peak + 0.6);
+
+    // Impacto grave no clarão
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(130, peak);
+    sub.frequency.exponentialRampToValueAtTime(34, peak + 0.7);
+    subGain.gain.setValueAtTime(0.0001, now);
+    subGain.gain.setValueAtTime(0.24, peak);
+    subGain.gain.exponentialRampToValueAtTime(0.001, peak + 0.75);
+    sub.connect(subGain);
+    subGain.connect(sfx);
+    sub.start(peak);
+    sub.stop(peak + 0.8);
+
+    // Chegada: tom suave descendo
+    const chime = ctx.createOscillator();
+    const chimeGain = ctx.createGain();
+    chime.type = 'triangle';
+    chime.frequency.setValueAtTime(659.25, peak + 0.15);
+    chime.frequency.exponentialRampToValueAtTime(329.63, peak + 1.1);
+    chimeGain.gain.setValueAtTime(0.0001, now);
+    chimeGain.gain.setValueAtTime(0.07, peak + 0.15);
+    chimeGain.gain.exponentialRampToValueAtTime(0.001, peak + 1.15);
+    chime.connect(chimeGain);
+    chimeGain.connect(sfx);
+    chime.start(peak + 0.15);
+    chime.stop(peak + 1.2);
+  }
+
   public playSlowMoExplosion(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
