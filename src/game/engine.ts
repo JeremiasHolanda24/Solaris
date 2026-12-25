@@ -1,4 +1,4 @@
-import playerFrontSpriteUrl from '../assets/images/solaris_cockpit_closeup.png';
+import playerFrontSpriteUrl from '../assets/images/solaris_cockpit_closeup.webp';
 import { translate, type Lang } from '../i18n';
 import { GameAudio } from './audio';
 import {

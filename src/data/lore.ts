@@ -80,7 +80,7 @@ export const LORE_ENTRIES: LoreEntry[] = [
       pt: 'Os anéis dourados que giram sob a arena são restos de um antigo instrumento astronômico erguido para mapear eclipses e correntes solares. Sem manutenção há séculos, seus autômatos sentinelas passaram a tratar qualquer nave tripulada como anomalia.',
       en: 'The golden rings turning beneath the arena are remnants of an ancient astronomical instrument forged to chart eclipses and solar currents. Unmaintained for centuries, its Sentinel automatons now flag every piloted ship as an anomaly.',
     },
-    imageSrc: '/src/assets/images/solaris_title_backdrop_1795179612479.jpg',
+    imageSrc: '/src/assets/images/solaris_title_backdrop_1795179612479.webp',
   },
   {
     id: 'sentinel-scout',

@@ -13,11 +13,12 @@ const CUTSCENE_ACT1_URLS: Record<Act1ShipViewKey, string> = {
   rear: '/assets/ship/ship_rear.webp',
 };
 
+// Segunda tentativa (mesmo WebP) caso a primeira carga falhe por rede instável.
 const CUTSCENE_ACT1_FALLBACK_URLS: Record<Act1ShipViewKey, string> = {
-  front34: '/assets/ship/ship_front34.png',
-  side: '/assets/ship/ship_side.png',
-  rear34: '/assets/ship/ship_rear34.png',
-  rear: '/assets/ship/ship_rear.png',
+  front34: '/assets/ship/ship_front34.webp',
+  side: '/assets/ship/ship_side.webp',
+  rear34: '/assets/ship/ship_rear34.webp',
+  rear: '/assets/ship/ship_rear.webp',
 };
 
 // Relative px-per-unit scale factors (with ship_top.png = 1.0)
