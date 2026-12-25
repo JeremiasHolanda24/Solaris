@@ -27,10 +27,14 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Instalar dependências e gerar build Web
-        run: |
-          npm install --legacy-peer-deps
-          npm run build
+      - name: Instalar dependências
+        run: npm install --legacy-peer-deps
+
+      - name: Verificar tipos (lint)
+        run: npm run lint
+
+      - name: Gerar build Web
+        run: npm run build
 
       - name: Configurar Capacitor e criar projeto Android
         run: |
@@ -137,6 +141,18 @@ jobs:
           EOF
           ls -la "$TARGET_DIR"
 
+      - name: Restaurar chave de assinatura (para atualizar o app por cima)
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "Chave fixa restaurada: o APK mantém a mesma assinatura entre versões."
+          else
+            echo "::warning::Secret DEBUG_KEYSTORE_B64 não configurado: cada build gera uma assinatura nova e o Android pode exigir desinstalar o app antigo."
+          fi
+
       - name: Compilar APK
         run: |
           cd android
@@ -156,5 +172,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete apk-latest --yes --cleanup-tag || true
-          gh release create apk-latest Solaris.apk --title "Solaris (APK)" --notes "Versão do jogo: commit ${GITHUB_SHA::7}. Baixe o APK, abra no celular e permita instalar de fontes desconhecidas."
+          NOTES="Versão do jogo: commit ${GITHUB_SHA::7}. Baixe o APK, abra no celular e permita instalar de fontes desconhecidas."
+          if gh release view apk-latest >/dev/null 2>&1; then
+            # Troca só o arquivo: o link fixo nunca fica sem APK, nem se algo falhar no meio.
+            gh release upload apk-latest Solaris.apk --clobber
+            gh release edit apk-latest --title "Solaris (APK)" --notes "$NOTES"
+          else
+            gh release create apk-latest Solaris.apk --title "Solaris (APK)" --notes "$NOTES"
+          fi
