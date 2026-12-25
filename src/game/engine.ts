@@ -474,6 +474,27 @@ const DECOMPRESSION_VENTS = [
   { x: -19, y: 2, angle: 2.85 },   // Rear thruster housing
 ];
 
+// Biomas de cenário: a cada 10 ondas a nebulosa muda de família de cores (índices em nebulaPalettes).
+const BIOME_NEBULA_POOLS: readonly (readonly number[])[] = [
+  [0, 1, 2, 3, 4, 5], // 1-10: origem (qualquer paleta, como sempre foi)
+  [3, 1], // 11-20: Anel Gélido (azuis e ciano)
+  [2, 5], // 21-30: Tempestade Solar (âmbar e rubro)
+  [0, 4], // 31-40: Vazio Violeta (violeta e magenta)
+];
+
+// Falas de rádio da IA de bordo por onda (chaves de i18n). Chefes e biomas são tratados à parte.
+const RADIO_WAVE_KEYS: Readonly<Record<number, string>> = {
+  1: 'radio.w1',
+  3: 'radio.w3',
+  4: 'radio.w4',
+  7: 'radio.w7',
+  9: 'radio.w9',
+  14: 'radio.w14',
+  19: 'radio.w19',
+  24: 'radio.w24',
+  29: 'radio.w29',
+};
+
 export class SolarisEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -699,6 +720,8 @@ export class SolarisEngine {
   private pausedFromState: 'PLAYING' | 'COUNTDOWN' = 'PLAYING';
   private onSaveChanged?: (summary: SaveSummary | null) => void;
   private onAchievementUnlocked?: (id: AchievementId) => void;
+  private onRadioMessage?: (key: string, delayMs: number) => void;
+  private sceneryBiome = -1;
   private onRunComplete?: (summary: RunSummaryData) => void;
 
   // Run-level counters (zero per-frame allocations)
@@ -3612,7 +3635,10 @@ export class SolarisEngine {
       { coreRgb: '190, 24, 93', midRgb: '124, 58, 237', accentRgb: '244, 114, 182' },
       { coreRgb: '180, 83, 9', midRgb: '192, 132, 252', accentRgb: '56, 189, 248' },
     ];
-    const nebPal = nebulaPalettes[Math.floor(this.rand() * nebulaPalettes.length)];
+    const biome = this.getBiomeIndex();
+    this.sceneryBiome = biome;
+    const nebPool = BIOME_NEBULA_POOLS[biome];
+    const nebPal = nebulaPalettes[nebPool[Math.floor(this.rand() * nebPool.length)]];
     const nebX = 0.14 + this.rand() * 0.72;
     const nebY = 0.16 + this.rand() * 0.68;
     const nebScale = 0.34 + this.rand() * 0.24;
@@ -4104,6 +4130,30 @@ export class SolarisEngine {
 
   public setOnAchievementUnlocked(cb: ((id: AchievementId) => void) | undefined): void {
     this.onAchievementUnlocked = cb;
+  }
+
+  public setOnRadioMessage(cb: ((key: string, delayMs: number) => void) | undefined): void {
+    this.onRadioMessage = cb;
+  }
+
+  private getBiomeIndex(): number {
+    return Math.floor((Math.max(1, this.wave) - 1) / 10) % BIOME_NEBULA_POOLS.length;
+  }
+
+  private maybeSendRadio(waveNum: number, isReload: boolean): void {
+    if (isReload || !this.onRadioMessage || this.isAutomatedTest()) return;
+    let key: string | null = null;
+    let delaySec = 1.4;
+    if (waveNum % 5 === 0) {
+      key = `radio.boss.${getBossKindForWave(waveNum)}`;
+      delaySec = 3.0;
+    } else if (waveNum > 1 && (waveNum - 1) % 10 === 0) {
+      key = `radio.biome.${this.getBiomeIndex()}`;
+      delaySec = 3.0;
+    } else {
+      key = RADIO_WAVE_KEYS[waveNum] ?? null;
+    }
+    if (key) this.onRadioMessage(key, Math.round(delaySec * 1000));
   }
 
   public setOnRunComplete(cb: ((summary: RunSummaryData) => void) | undefined): void {
@@ -6473,6 +6523,9 @@ export class SolarisEngine {
     }
     this.profFrameMarkers |= MARKER_WAVE;
     this.wave = waveNum;
+    if (!this.isAutomatedTest() && this.getBiomeIndex() !== this.sceneryBiome) {
+      this.generateCombatScenery();
+    }
     if (!this.isAutomatedTest()) {
       if (waveNum > this.runMaxWave) this.runMaxWave = waveNum;
       if (waveNum % 5 === 0) {
@@ -6599,6 +6652,7 @@ export class SolarisEngine {
       this.waveBanner = this.formatWaveBanner(waveNum);
       this.waveBannerTimer = 1.9;
     }
+    this.maybeSendRadio(waveNum, isReload);
     this.emitHud();
     if (!isReload) {
       this.scheduleAutoSave();
