@@ -482,19 +482,6 @@ const BIOME_NEBULA_POOLS: readonly (readonly number[])[] = [
   [0, 4], // 31-40: Vazio Violeta (violeta e magenta)
 ];
 
-// Falas de rádio da IA de bordo por onda (chaves de i18n). Chefes e biomas são tratados à parte.
-const RADIO_WAVE_KEYS: Readonly<Record<number, string>> = {
-  1: 'radio.w1',
-  3: 'radio.w3',
-  4: 'radio.w4',
-  7: 'radio.w7',
-  9: 'radio.w9',
-  14: 'radio.w14',
-  19: 'radio.w19',
-  24: 'radio.w24',
-  29: 'radio.w29',
-};
-
 export class SolarisEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -720,7 +707,6 @@ export class SolarisEngine {
   private pausedFromState: 'PLAYING' | 'COUNTDOWN' = 'PLAYING';
   private onSaveChanged?: (summary: SaveSummary | null) => void;
   private onAchievementUnlocked?: (id: AchievementId) => void;
-  private onRadioMessage?: (key: string, delayMs: number) => void;
   private sceneryBiome = -1;
   private onRunComplete?: (summary: RunSummaryData) => void;
 
@@ -4132,28 +4118,8 @@ export class SolarisEngine {
     this.onAchievementUnlocked = cb;
   }
 
-  public setOnRadioMessage(cb: ((key: string, delayMs: number) => void) | undefined): void {
-    this.onRadioMessage = cb;
-  }
-
   private getBiomeIndex(): number {
     return Math.floor((Math.max(1, this.wave) - 1) / 10) % BIOME_NEBULA_POOLS.length;
-  }
-
-  private maybeSendRadio(waveNum: number, isReload: boolean): void {
-    if (isReload || !this.onRadioMessage || this.isAutomatedTest()) return;
-    let key: string | null = null;
-    let delaySec = 1.4;
-    if (waveNum % 5 === 0) {
-      key = `radio.boss.${getBossKindForWave(waveNum)}`;
-      delaySec = 3.0;
-    } else if (waveNum > 1 && (waveNum - 1) % 10 === 0) {
-      key = `radio.biome.${this.getBiomeIndex()}`;
-      delaySec = 3.0;
-    } else {
-      key = RADIO_WAVE_KEYS[waveNum] ?? null;
-    }
-    if (key) this.onRadioMessage(key, Math.round(delaySec * 1000));
   }
 
   public setOnRunComplete(cb: ((summary: RunSummaryData) => void) | undefined): void {
@@ -6652,7 +6618,6 @@ export class SolarisEngine {
       this.waveBanner = this.formatWaveBanner(waveNum);
       this.waveBannerTimer = 1.9;
     }
-    this.maybeSendRadio(waveNum, isReload);
     this.emitHud();
     if (!isReload) {
       this.scheduleAutoSave();
