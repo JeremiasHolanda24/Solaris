@@ -366,6 +366,8 @@ const TITLE_MUSIC_MAX_WAIT_MS = 4000;
 // Salto de bioma (hiperespaço) ao mudar de cenário: carga, clarão (troca escondida) e chegada.
 const BIOME_JUMP_PEAK_SEC = 1.0;
 const BIOME_JUMP_TOTAL_SEC = 2.4;
+const BIOME_JUMP_ARRIVE_SEC = 1.15; // nave reaparece (já sob o clarão)
+const BIOME_JUMP_SETTLE_SEC = 2.0; // nave termina a curva e assenta no centro
 
 export class SolarisEngine {
   private canvas: HTMLCanvasElement;
@@ -596,6 +598,9 @@ export class SolarisEngine {
   private sceneryBiome = -1;
   private biomeJumpT = -1; // <0 = inativo
   private biomeJumpPending = false; // cenário novo ainda não aplicado
+  private biomeJumpFromX = 0;
+  private biomeJumpFromY = 0;
+  private biomeJumpFromAngle = -Math.PI / 2;
   private onRunComplete?: (summary: RunSummaryData) => void;
 
   // Run-level counters (zero per-frame allocations)
@@ -6517,6 +6522,9 @@ export class SolarisEngine {
     if (startBiomeJump) {
       this.biomeJumpT = 0;
       this.biomeJumpPending = true;
+      this.biomeJumpFromX = this.player.x;
+      this.biomeJumpFromY = this.player.y;
+      this.biomeJumpFromAngle = this.player.angle;
       // Inimigos só aparecem depois da chegada ao bioma novo.
       this.spawnTimer = Math.max(this.spawnTimer, BIOME_JUMP_TOTAL_SEC - 0.2);
       this.audio.playBiomeJump();
@@ -7444,6 +7452,15 @@ export class SolarisEngine {
       if (this.biomeJumpT >= BIOME_JUMP_TOTAL_SEC) {
         this.biomeJumpT = -1;
         this.biomeJumpPending = false;
+        const pl = this.player;
+        pl.x = this.width * 0.5;
+        pl.y = this.height * 0.5;
+        pl.vx = 0;
+        pl.vy = 0;
+        pl.angle = -Math.PI / 2;
+        pl.scaleX = 1;
+        pl.scaleY = 1;
+        pl.invulnTimer = Math.max(pl.invulnTimer, 1.1);
       }
     }
 
@@ -7743,8 +7760,91 @@ export class SolarisEngine {
     }
   }
 
+  /** Saída da nave para o clarão (como o fim do Ato 1) e chegada no bioma novo (como a onda 1, Ato 2). */
+  private updatePlayerBiomeJump(): void {
+    const p = this.player;
+    const t = this.biomeJumpT;
+    const w = this.width;
+    const h = this.height;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const smooth = (x: number) => x * x * (3 - 2 * x);
+    p.vx = 0;
+    p.vy = 0;
+    p.recoil = 0;
+    p.invulnTimer = Math.max(p.invulnTimer, 0.3);
+
+    if (t < BIOME_JUMP_PEAK_SEC) {
+      // Saída: vira para cima, vai ao centro e acelera para o clarão, esticando.
+      const turn = smooth(Math.min(1, t / 0.4));
+      const dAng = Math.atan2(
+        Math.sin(-Math.PI / 2 - this.biomeJumpFromAngle),
+        Math.cos(-Math.PI / 2 - this.biomeJumpFromAngle)
+      );
+      p.angle = this.biomeJumpFromAngle + dAng * turn;
+      const baseX = this.biomeJumpFromX + (cx - this.biomeJumpFromX) * turn;
+      const baseY = this.biomeJumpFromY + (cy - this.biomeJumpFromY) * turn;
+      const run = Math.max(0, (t - 0.4) / (BIOME_JUMP_PEAK_SEC - 0.4));
+      p.x = baseX;
+      p.y = baseY - h * 0.78 * Math.pow(run, 2.2);
+      p.scaleX = 1 + 1.1 * run;
+      p.scaleY = 1 - 0.4 * run;
+      return;
+    }
+
+    const p0x = w * 0.16;
+    const p0y = h * 0.79;
+    const p1x = w * 0.27;
+    const p1y = h * 0.745;
+    const p2x = w * 0.5;
+    const p2y = h * 0.52;
+
+    if (t < BIOME_JUMP_ARRIVE_SEC) {
+      // Escondida sob o clarão, no ponto de partida da chegada.
+      p.x = p0x;
+      p.y = p0y;
+      p.angle = Math.atan2(p1y - p0y, p1x - p0x);
+      p.scaleX = 0.001;
+      p.scaleY = 0.001;
+      return;
+    }
+
+    const grow = Math.min(1, 0.55 + ((t - BIOME_JUMP_ARRIVE_SEC) / 0.3) * 0.45);
+    const stretch = 1 + 0.5 * (1 - Math.min(1, (t - BIOME_JUMP_ARRIVE_SEC) / 0.6));
+    p.scaleX = grow * stretch;
+    p.scaleY = grow;
+
+    if (t < BIOME_JUMP_SETTLE_SEC) {
+      const u = Math.min(1, Math.max(0, (t - BIOME_JUMP_ARRIVE_SEC) / (BIOME_JUMP_SETTLE_SEC - BIOME_JUMP_ARRIVE_SEC)));
+      const sPar = 0.72 * u + 0.28 * (1 - Math.pow(1 - u, 2));
+      const inv = 1 - sPar;
+      p.x = inv * inv * p0x + 2 * inv * sPar * p1x + sPar * sPar * p2x;
+      p.y = inv * inv * p0y + 2 * inv * sPar * p1y + sPar * sPar * p2y;
+      const dx = 2 * inv * (p1x - p0x) + 2 * sPar * (p2x - p1x);
+      const dy = 2 * inv * (p1y - p0y) + 2 * sPar * (p2y - p1y);
+      p.angle = Math.atan2(dy, dx);
+      return;
+    }
+
+    const u = Math.min(1, (t - BIOME_JUMP_SETTLE_SEC) / (BIOME_JUMP_TOTAL_SEC - BIOME_JUMP_SETTLE_SEC));
+    const ease = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+    const inv = 1 - ease;
+    const c2x = w * 0.53;
+    const c2y = h * 0.506;
+    p.x = inv * inv * p2x + 2 * inv * ease * c2x + ease * ease * cx;
+    p.y = inv * inv * p2y + 2 * inv * ease * c2y + ease * ease * cy;
+    const endAngleA = Math.atan2(p2y - p1y, p2x - p1x);
+    p.angle = endAngleA + (-Math.PI / 2 - endAngleA) * smooth(u);
+  }
+
   private updatePlayer(dt: number): void {
     const p = this.player;
+
+    // Durante o salto de bioma a nave é conduzida pelo jogo (sem controle, sem tiro, invulnerável).
+    if (this.biomeJumpT >= 0 && !this.playerDying) {
+      this.updatePlayerBiomeJump();
+      return;
+    }
 
     if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
     if (p.fireTimer > 0) p.fireTimer = Math.max(0, p.fireTimer - dt);
@@ -11584,7 +11684,7 @@ export class SolarisEngine {
   private renderPlayer(ctx: CanvasRenderingContext2D): void {
     const p = this.player;
     const dying = this.playerDying;
-    const blink = !dying && p.invulnTimer > 0 && Math.floor(p.invulnTimer * 18) % 2 === 0;
+    const blink = !dying && this.biomeJumpT < 0 && p.invulnTimer > 0 && Math.floor(p.invulnTimer * 18) % 2 === 0;
     const dyingFlash = dying && Math.floor(this.playerDeathTimer * 24) % 3 === 0;
     const ws = this.renderWs;
     const wtX = this.renderWtX;
@@ -11679,7 +11779,12 @@ export class SolarisEngine {
       ctx.globalAlpha = 0.45;
     }
 
-    this.drawShipHull(ctx, p.overdriveTimer > 0 || dying, dying ? 0.3 : p.dashTimer > 0 ? 1.4 : 1, dyingFlash);
+    this.drawShipHull(
+      ctx,
+      p.overdriveTimer > 0 || dying,
+      dying ? 0.3 : p.dashTimer > 0 ? 1.4 : this.biomeJumpT >= 0 ? 2.2 : 1,
+      dyingFlash
+    );
 
     // Progressive bluish scan-wave rim & medium non-gradient sweep (high additive glow runs in single batched pass)
     if (!dying && this.repairAnimTimer > 0 && this.effectiveQuality !== 'low') {
