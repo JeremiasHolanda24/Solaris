@@ -128,213 +128,91 @@ import {
   rollUpgradeChoices,
 } from './upgradeRarity';
 
-const HIGH_SCORE_KEY = 'solaris_highscore_v1';
-const PARTICLE_POOL_SIZE = 440;
-const SHOCKWAVE_POOL_SIZE = 32;
-const ENEMY_POOL_SIZE = 64;
-const BULLET_POOL_SIZE = 160;
-const SPARK_POOL_SIZE = 96;
-const FLOATING_TEXT_POOL_SIZE = 48;
-const DASH_TRAIL_POOL_SIZE = 28;
-const GRAZE_BASE_BONUS = 1.0; // Base overdrive % per grazed bullet for all ships
-const GRAZE_COMBO_COOLDOWN = 0.25; // Min seconds between +1 combo from graze
-const GRAZE_GLOW_POOL_SIZE = 8;
-const BOSS_SLOWMO_SCALE = 0.35;
-const BOSS_SLOWMO_HOLD_SEC = 0.9;
-const BOSS_SLOWMO_RECOVER_SEC = 0.5;
-const MINIBOSS_SLOWMO_SCALE = 0.6;
-const MINIBOSS_SLOWMO_HOLD_SEC = 0.4;
-const MINIBOSS_SLOWMO_RECOVER_SEC = 0.35;
-const LOW_QUALITY_SLOWMO_SCALE = 0.5;
-const LOW_QUALITY_SLOWMO_HOLD_SEC = 0.5;
-const LOW_QUALITY_SLOWMO_RECOVER_SEC = 0.35;
-const CHAIN_EXPLOSION_RADIUS = 70;
-const CHAIN_EXPLOSION_DELAY = 0.08;
-const CHAIN_MAX_LINKS = 3;
-const CHAIN_MAX_ACTIVE = 6;
-const CHAIN_QUEUE_CAPACITY = 32;
-const CHAIN_DAMAGE_MULT = 0.5; // 50% of base damage (1.0)
-const DECOMPRESSION_RUPTURE_TIMES = [0.32, 0.66, 0.94] as const;
+import {
+  MINI_BOSS_BASE_HP,
+  MINI_BOSS_HP_STEP,
+  MINI_BOSS_SPEED,
+  MINI_BOSS_SCORE_PER_TIER,
+  BOSS_BASE_HP,
+  BOSS_HP_STEP,
+  BOSS_SPEED,
+  BOSS_SCORE_PER_TIER,
+  BOSS_CYCLE_HP_BONUS,
+  BOSS_CYCLE_BULLET_SPEED_BONUS,
+  BOSS_CYCLE_BULLET_SPEED_CAP,
+  BOSS_ESCORT_BASE,
+  BOSS_ESCORT_MAX,
+  BOSS_CONTACT_COOLDOWN,
+  BOSS_LOW_QUALITY_BULLET_MULT,
+  BOSS_LOW_QUALITY_MAX_ENEMIES,
+  BOSS_MEDIUM_QUALITY_MAX_ENEMIES,
+  BOSS_HIGH_QUALITY_MAX_ENEMIES,
+  REAPER_DASH_COUNT,
+  REAPER_DASH_SPEED,
+  ECLIPSE_PULL_STRENGTH,
+  ECLIPSE_PULL_RADIUS,
+  ECLIPSE_LASER_LENGTH,
+  ECLIPSE_LASER_HALF_WIDTH,
+  ECLIPSE_LASER_SWEEP_ARC,
+  ECLIPSE_LASER_DURATION,
+  BOSS_PALETTE_COLOR,
+  BOSS_RADIUS_BY_KIND,
+  BOSS_NAME_KEYS,
+  getBossPhaseStep,
+} from './bosses';
+import {
+  HIGH_SCORE_KEY,
+  PARTICLE_POOL_SIZE,
+  SHOCKWAVE_POOL_SIZE,
+  ENEMY_POOL_SIZE,
+  BULLET_POOL_SIZE,
+  SPARK_POOL_SIZE,
+  FLOATING_TEXT_POOL_SIZE,
+  DASH_TRAIL_POOL_SIZE,
+  GRAZE_BASE_BONUS,
+  GRAZE_COMBO_COOLDOWN,
+  GRAZE_GLOW_POOL_SIZE,
+  BOSS_SLOWMO_SCALE,
+  BOSS_SLOWMO_HOLD_SEC,
+  BOSS_SLOWMO_RECOVER_SEC,
+  MINIBOSS_SLOWMO_SCALE,
+  MINIBOSS_SLOWMO_HOLD_SEC,
+  MINIBOSS_SLOWMO_RECOVER_SEC,
+  LOW_QUALITY_SLOWMO_SCALE,
+  LOW_QUALITY_SLOWMO_HOLD_SEC,
+  LOW_QUALITY_SLOWMO_RECOVER_SEC,
+  CHAIN_EXPLOSION_RADIUS,
+  CHAIN_EXPLOSION_DELAY,
+  CHAIN_MAX_LINKS,
+  CHAIN_MAX_ACTIVE,
+  CHAIN_QUEUE_CAPACITY,
+  CHAIN_DAMAGE_MULT,
+  DECOMPRESSION_RUPTURE_TIMES,
+  BOSS_DEATH_DELAY,
+  BOSS_EXPLOSION_TIMES,
+  EMPTY_UPGRADE_CHOICES,
+  EMPTY_UPGRADES,
+  REPAIR_VIBRATE_PATTERN,
+  COMMON_SCORE_BASES,
+  MARKER_RESIZE,
+  MARKER_QUALITY,
+  MARKER_WAVE,
+  MARKER_EMIT_HUD,
+  MARKER_SPAWN_ENEMY,
+  MARKER_SPAWN_BOSS,
+  MARKER_BG_CACHE,
+  MARKER_NEBULA_CACHE,
+  MARKER_GLOW_SPRITE,
+  MARKER_BOSS_CACHE,
+  MARKER_SCENERY_CACHE,
+  MARKER_IMAGE_LOAD,
+  MARKER_AUDIO_FETCH,
+  MARKER_DECODE_AUDIO,
+  MARKER_SPARK_PICKUP,
+  MARKER_DAMAGE,
+  MARKER_REPAIR,
+} from './constants';
 
-// Tunable Boss & Mini Boss parameters
-const MINI_BOSS_BASE_HP = 40;
-const MINI_BOSS_HP_STEP = 12;
-const MINI_BOSS_RADIUS = 34;
-const MINI_BOSS_SPEED = 78;
-const MINI_BOSS_WINDUP = 0.7;
-const MINI_BOSS_SCORE_PER_TIER = 600;
-
-const BOSS_BASE_HP = 120;
-const BOSS_HP_STEP = 40;
-const BOSS_RADIUS = 52;
-const BOSS_SPEED = 66;
-const BOSS_WINDUP = 0.75;
-const BOSS_SCORE_PER_TIER = 1500;
-
-// Cycle scaling & shared pattern parameters
-const BOSS_CYCLE_HP_BONUS = 0.25;
-const BOSS_CYCLE_BULLET_SPEED_BONUS = 0.08;
-const BOSS_CYCLE_BULLET_SPEED_CAP = 1.5;
-const BOSS_ESCORT_BASE = 4;
-const BOSS_ESCORT_MAX = 10;
-const BOSS_INTER_PATTERN_GAP = 1.2;
-const BOSS_CONTACT_COOLDOWN = 0.6;
-const BOSS_LOW_QUALITY_BULLET_MULT = 0.6;
-const BOSS_LOW_QUALITY_MAX_ENEMIES = 16;
-const BOSS_MEDIUM_QUALITY_MAX_ENEMIES = 28;
-const BOSS_HIGH_QUALITY_MAX_ENEMIES = 44;
-
-// Per-boss attack tuning
-const REAPER_DASH_COUNT = 3;
-const REAPER_WINDUP = 0.55;
-const REAPER_DASH_SPEED = 560;
-const REAPER_DASH_DURATION = 0.36;
-const PRISM_MOTHER_WINDUP = 0.62;
-const HYDRA_WINDUP = 0.68;
-const ECLIPSE_WINDUP = 0.8;
-const ECLIPSE_PULL_STRENGTH = 115;
-const ECLIPSE_PULL_RADIUS = 380;
-const ECLIPSE_LASER_LENGTH = 560;
-const ECLIPSE_LASER_HALF_WIDTH = 14;
-const ECLIPSE_LASER_SWEEP_ARC = 0.68;
-const ECLIPSE_LASER_DURATION = 1.15;
-
-const BOSS_PALETTE_COLOR: Record<BossKind, string> = {
-  SENTINEL: PALETTE.brass,
-  REAPER: PALETTE.teal,
-  PRISM_MOTHER: PALETTE.cyanBright,
-  DREADNOUGHT: PALETTE.coralBright,
-  HYDRA: PALETTE.violet,
-  ECLIPSE: PALETTE.bronze,
-};
-
-const BOSS_RADIUS_BY_KIND: Record<BossKind, number> = {
-  SENTINEL: MINI_BOSS_RADIUS,
-  REAPER: 30,
-  PRISM_MOTHER: 38,
-  DREADNOUGHT: BOSS_RADIUS,
-  HYDRA: 50,
-  ECLIPSE: 56,
-};
-
-const BOSS_NAME_KEYS: Record<
-  BossKind,
-  | 'boss.SENTINEL.name'
-  | 'boss.REAPER.name'
-  | 'boss.PRISM_MOTHER.name'
-  | 'boss.DREADNOUGHT.name'
-  | 'boss.HYDRA.name'
-  | 'boss.ECLIPSE.name'
-> = {
-  SENTINEL: 'boss.SENTINEL.name',
-  REAPER: 'boss.REAPER.name',
-  PRISM_MOTHER: 'boss.PRISM_MOTHER.name',
-  DREADNOUGHT: 'boss.DREADNOUGHT.name',
-  HYDRA: 'boss.HYDRA.name',
-  ECLIPSE: 'boss.ECLIPSE.name',
-};
-
-type BossPatternId = 'fan' | 'ring' | 'spiral' | 'aimed' | 'dash' | 'laser' | 'rain';
-type BossPhaseStep = {
-  readonly pattern: BossPatternId;
-  readonly windup: number;
-  readonly actionDur: number;
-  readonly cooldown: number;
-};
-
-// Table-driven boss choreography: { bossKind -> phase (0=p1,1=p2,2=p3) -> pattern steps }
-const BOSS_PHASE_TABLES: Record<BossKind, readonly (readonly BossPhaseStep[])[]> = {
-  SENTINEL: [
-    [
-      { pattern: 'fan', windup: MINI_BOSS_WINDUP, actionDur: 0.26, cooldown: BOSS_INTER_PATTERN_GAP },
-      { pattern: 'aimed', windup: MINI_BOSS_WINDUP, actionDur: 0.26, cooldown: BOSS_INTER_PATTERN_GAP },
-    ],
-  ],
-  REAPER: [
-    [
-      { pattern: 'dash', windup: REAPER_WINDUP, actionDur: REAPER_DASH_DURATION, cooldown: BOSS_INTER_PATTERN_GAP + 0.15 },
-    ],
-  ],
-  PRISM_MOTHER: [
-    [
-      { pattern: 'spiral', windup: PRISM_MOTHER_WINDUP, actionDur: 1.45, cooldown: BOSS_INTER_PATTERN_GAP + 0.1 },
-    ],
-  ],
-  DREADNOUGHT: [
-    [
-      { pattern: 'fan', windup: BOSS_WINDUP, actionDur: 0.25, cooldown: BOSS_INTER_PATTERN_GAP },
-      { pattern: 'aimed', windup: BOSS_WINDUP, actionDur: 0.25, cooldown: BOSS_INTER_PATTERN_GAP },
-    ],
-    [
-      { pattern: 'fan', windup: BOSS_WINDUP, actionDur: 0.25, cooldown: BOSS_INTER_PATTERN_GAP },
-      { pattern: 'ring', windup: BOSS_WINDUP, actionDur: 0.28, cooldown: BOSS_INTER_PATTERN_GAP },
-      { pattern: 'aimed', windup: BOSS_WINDUP, actionDur: 0.25, cooldown: BOSS_INTER_PATTERN_GAP },
-    ],
-    [
-      { pattern: 'dash', windup: 0.62, actionDur: 0.48, cooldown: BOSS_INTER_PATTERN_GAP },
-      { pattern: 'ring', windup: 0.62, actionDur: 0.28, cooldown: BOSS_INTER_PATTERN_GAP },
-      { pattern: 'fan', windup: 0.62, actionDur: 0.25, cooldown: BOSS_INTER_PATTERN_GAP },
-    ],
-  ],
-  HYDRA: [
-    [
-      { pattern: 'fan', windup: HYDRA_WINDUP, actionDur: 0.32, cooldown: BOSS_INTER_PATTERN_GAP },
-      { pattern: 'aimed', windup: HYDRA_WINDUP, actionDur: 0.32, cooldown: BOSS_INTER_PATTERN_GAP },
-    ],
-    [
-      { pattern: 'fan', windup: HYDRA_WINDUP, actionDur: 0.32, cooldown: BOSS_INTER_PATTERN_GAP },
-      { pattern: 'aimed', windup: HYDRA_WINDUP, actionDur: 0.32, cooldown: BOSS_INTER_PATTERN_GAP },
-    ],
-    [
-      { pattern: 'fan', windup: 0.62, actionDur: 0.32, cooldown: BOSS_INTER_PATTERN_GAP },
-      { pattern: 'aimed', windup: 0.62, actionDur: 0.32, cooldown: BOSS_INTER_PATTERN_GAP },
-    ],
-  ],
-  ECLIPSE: [
-    [
-      { pattern: 'laser', windup: ECLIPSE_WINDUP, actionDur: ECLIPSE_LASER_DURATION, cooldown: BOSS_INTER_PATTERN_GAP + 0.15 },
-    ],
-    [
-      { pattern: 'laser', windup: ECLIPSE_WINDUP, actionDur: ECLIPSE_LASER_DURATION, cooldown: BOSS_INTER_PATTERN_GAP + 0.15 },
-    ],
-    [
-      { pattern: 'laser', windup: ECLIPSE_WINDUP, actionDur: ECLIPSE_LASER_DURATION, cooldown: BOSS_INTER_PATTERN_GAP + 0.15 },
-      { pattern: 'rain', windup: ECLIPSE_WINDUP, actionDur: 0.42, cooldown: BOSS_INTER_PATTERN_GAP + 0.15 },
-    ],
-  ],
-};
-
-function getBossPhaseStep(kind: BossKind, phase: number, step: number): BossPhaseStep {
-  const phases = BOSS_PHASE_TABLES[kind];
-  const pIdx = Math.min(phases.length - 1, Math.max(0, phase - 1));
-  const list = phases[pIdx];
-  return list[step % list.length];
-}
-
-const BOSS_DEATH_DELAY = 1.2;
-const BOSS_EXPLOSION_TIMES = [0, 0.38, 0.76] as const;
-const EMPTY_UPGRADE_CHOICES: readonly UpgradeChoice[] = [];
-const EMPTY_UPGRADES: Readonly<Record<string, number>> = {};
-const REPAIR_VIBRATE_PATTERN: number[] = [12, 22, 14];
-const COMMON_SCORE_BASES = [10, 15, 20, 25, 35, 50, 75, 85, 100, 115, 135, 150, 160, 200, 300] as const;
-
-const MARKER_RESIZE = 1 << 0;
-const MARKER_QUALITY = 1 << 1;
-const MARKER_WAVE = 1 << 2;
-const MARKER_EMIT_HUD = 1 << 3;
-const MARKER_SPAWN_ENEMY = 1 << 4;
-const MARKER_SPAWN_BOSS = 1 << 5;
-const MARKER_BG_CACHE = 1 << 6;
-const MARKER_NEBULA_CACHE = 1 << 7;
-const MARKER_GLOW_SPRITE = 1 << 8;
-const MARKER_BOSS_CACHE = 1 << 9;
-const MARKER_SCENERY_CACHE = 1 << 10;
-const MARKER_IMAGE_LOAD = 1 << 11;
-const MARKER_AUDIO_FETCH = 1 << 12;
-const MARKER_DECODE_AUDIO = 1 << 13;
-const MARKER_SPARK_PICKUP = 1 << 14;
-const MARKER_DAMAGE = 1 << 15;
-const MARKER_REPAIR = 1 << 16;
 
 const SPRITE_URLS = {
   PLAYER: '/src/assets/images/solaris_player_ship.webp',
