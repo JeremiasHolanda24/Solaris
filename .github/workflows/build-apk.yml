@@ -141,6 +141,22 @@ jobs:
           EOF
           ls -la "$TARGET_DIR"
 
+      - name: Numerar a versão do APK (cada build é uma atualização)
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          python3 - "$VERSION" "${{ github.run_number }}" << 'PY'
+          import re, sys
+          version, code = sys.argv[1], sys.argv[2]
+          p = 'android/app/build.gradle'
+          s = open(p, encoding='utf-8').read()
+          s, n1 = re.subn(r'versionCode\s+\d+', 'versionCode ' + code, s, count=1)
+          s, n2 = re.subn(r'versionName\s+"[^"]*"', 'versionName "' + version + '"', s, count=1)
+          if n1 != 1 or n2 != 1:
+              raise SystemExit('ERRO: versionCode/versionName não encontrados em android/app/build.gradle')
+          open(p, 'w', encoding='utf-8').write(s)
+          print('Versão do APK:', version, '(build', code + ')')
+          PY
+
       - name: Restaurar chave de assinatura (para atualizar o app por cima)
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
