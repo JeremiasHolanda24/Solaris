@@ -360,6 +360,9 @@ const BIOME_NEBULA_POOLS: readonly (readonly number[])[] = [
   [0, 4], // 31-40: Vazio Violeta (violeta e magenta)
 ];
 
+// Tempo máximo (ms) que a música do menu espera o aquecimento de caches terminar.
+const TITLE_MUSIC_MAX_WAIT_MS = 4000;
+
 export class SolarisEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -558,6 +561,7 @@ export class SolarisEngine {
   private sceneryHalfToggle = false;
   private titleMenuFrameRendered = false;
   private titleMenuMusicRequested = false;
+  private titleMenuFirstFrameAt = 0;
 
   // Boss death staging & run-only upgrades (zero per-frame allocations)
   private bossDeathTimer = 0;
@@ -6987,14 +6991,18 @@ export class SolarisEngine {
 
     switch (this.titleWarmUpStage) {
       case 0: {
-        // Stage 0: static viewport & cutscene overlay caches
-        this.ensureBgCache(w, h);
-        this.ensureDamageVignetteCache(w, h);
-        this.ensureCutsceneBeamSprites();
-        this.ensureCutsceneRingSprites();
-        this.cutsceneController?.warmupSprites(w, h);
-        this.titleWarmUpStage = 1;
-        this.titleWarmUpSubIdx = 0;
+        // Stage 0: static viewport & cutscene overlay caches (1 cache per frame, evita travada no início)
+        const idx = this.titleWarmUpSubIdx;
+        if (idx === 0) this.ensureBgCache(w, h);
+        else if (idx === 1) this.ensureDamageVignetteCache(w, h);
+        else if (idx === 2) this.ensureCutsceneBeamSprites();
+        else if (idx === 3) this.ensureCutsceneRingSprites();
+        else this.cutsceneController?.warmupSprites(w, h);
+        this.titleWarmUpSubIdx += 1;
+        if (this.titleWarmUpSubIdx > 4) {
+          this.titleWarmUpStage = 1;
+          this.titleWarmUpSubIdx = 0;
+        }
         break;
       }
       case 1: {
@@ -7304,9 +7312,15 @@ export class SolarisEngine {
       this.stepTitleWarmUp();
       if (!this.titleMenuFrameRendered) {
         this.titleMenuFrameRendered = true;
+        this.titleMenuFirstFrameAt = performance.now();
       } else if (!this.titleMenuMusicRequested && !this.isAutomatedTest()) {
-        this.titleMenuMusicRequested = true;
-        this.audio.startMenuMusic();
+        // A música só é baixada/decodificada depois do aquecimento dos caches (ou após 4 s no máximo),
+        // para o decodeAudioData não competir com a montagem dos caches num celular de 2 GB.
+        const waited = performance.now() - this.titleMenuFirstFrameAt;
+        if (this.titleWarmUpDone || waited > TITLE_MUSIC_MAX_WAIT_MS) {
+          this.titleMenuMusicRequested = true;
+          this.audio.startMenuMusic();
+        }
       }
       return;
     }
