@@ -60,7 +60,6 @@ const SaveConfirmModal = lazy(loadSaveConfirmModal);
 const CountdownOverlay = lazy(loadCountdownOverlay);
 const GameOverSummary = lazy(loadGameOverSummary);
 const AchievementToast = lazy(loadAchievementToast);
-import { RadioMessage } from './components/RadioMessage';
 const UpgradeModal = lazy(loadUpgradeModal);
 const HangarModal = lazy(loadHangarModal);
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS, GameAudio } from './game/audio';
@@ -500,10 +499,6 @@ export default function App() {
   const [runSummary, setRunSummary] = useState<RunSummaryData | null>(null);
   const [achievementToast, setAchievementToast] = useState<AchievementId | null>(null);
   const achievementToastTimerRef = useRef<number | null>(null);
-  const [radioMsg, setRadioMsg] = useState<{ id: number; key: TranslationKey } | null>(null);
-  const radioSeqRef = useRef(0);
-  const radioShowTimerRef = useRef<number | null>(null);
-  const radioHideTimerRef = useRef<number | null>(null);
   const [showHangar, setShowHangar] = useState(false);
   const [hangarData, setHangarData] = useState<HangarData>(() => loadHangarData());
   const [hangarUnlockToast, setHangarUnlockToast] = useState<HangarUnlockToast | null>(null);
@@ -561,19 +556,6 @@ export default function App() {
     engine.setRotated90(false);
     engine.setOnSaveChanged((summary) => {
       setSaveSummary(summary);
-    });
-    engine.setOnRadioMessage((key, delayMs) => {
-      if (radioShowTimerRef.current !== null) window.clearTimeout(radioShowTimerRef.current);
-      if (radioHideTimerRef.current !== null) window.clearTimeout(radioHideTimerRef.current);
-      radioShowTimerRef.current = window.setTimeout(() => {
-        radioSeqRef.current += 1;
-        setRadioMsg({ id: radioSeqRef.current, key: key as TranslationKey });
-        radioShowTimerRef.current = null;
-        radioHideTimerRef.current = window.setTimeout(() => {
-          setRadioMsg(null);
-          radioHideTimerRef.current = null;
-        }, 6500);
-      }, delayMs);
     });
     engine.setOnRunComplete((summary) => {
       void loadGameOverSummary();
@@ -695,14 +677,6 @@ export default function App() {
       if (achievementToastTimerRef.current !== null) {
         window.clearTimeout(achievementToastTimerRef.current);
         achievementToastTimerRef.current = null;
-      }
-      if (radioShowTimerRef.current !== null) {
-        window.clearTimeout(radioShowTimerRef.current);
-        radioShowTimerRef.current = null;
-      }
-      if (radioHideTimerRef.current !== null) {
-        window.clearTimeout(radioHideTimerRef.current);
-        radioHideTimerRef.current = null;
       }
       if (hangarToastTimerRef.current !== null) {
         window.clearTimeout(hangarToastTimerRef.current);
@@ -1871,11 +1845,6 @@ export default function App() {
             onHover={playHover}
           />
         </Suspense>
-      )}
-
-      {/* Rádio da IA de bordo (não bloqueia toques; some fora de combate) */}
-      {radioMsg && isPlaying && hudMode !== 'minimal' && (
-        <RadioMessage key={radioMsg.id} text={t(radioMsg.key)} hudScale={hudScale} />
       )}
 
       {/* PAUSE MODAL */}
