@@ -1,4 +1,6 @@
 import { memo, useMemo } from 'react';
+import { Sparkles } from 'lucide-react';
+import { getActiveSynergies } from '../game/synergies';
 import { useI18n } from '../i18n';
 import {
   UPGRADE_CARD_STYLES,
@@ -20,12 +22,27 @@ function PauseUpgradesListInner({
 }: PauseUpgradesListProps) {
   const { t } = useI18n();
   const { items, totalLevels } = useMemo(() => getActiveUpgrades(upgrades), [upgrades]);
+  const activeSynergies = useMemo(() => getActiveSynergies(upgrades), [upgrades]);
 
   return (
     <div className={`flex min-h-0 flex-1 flex-col text-left ${className}`}>
       {showTitle && (
         <div className="mb-2 shrink-0 text-[10px] font-semibold tracking-[0.12em] text-[#E8B84B]/85 uppercase">
           {t('pause.upgrades', { count: totalLevels })}
+        </div>
+      )}
+
+      {activeSynergies.length > 0 && (
+        <div className="mb-2 shrink-0 space-y-1 rounded border border-[#3EC1B0]/45 bg-[#3EC1B0]/12 p-1.5">
+          <div className="flex items-center gap-1 text-[9.5px] font-semibold tracking-[0.1em] text-[#7AE4FF] uppercase">
+            <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{t('synergy.title')}</span>
+          </div>
+          {activeSynergies.map((sid) => (
+            <div key={sid} className="text-[10px] font-medium text-[#E8FCFF]">
+              • {t(`synergy.${sid}`)}
+            </div>
+          ))}
         </div>
       )}
 

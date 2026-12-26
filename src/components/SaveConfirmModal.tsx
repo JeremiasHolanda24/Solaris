@@ -1,4 +1,5 @@
 import { CSSProperties, memo, useEffect, useRef } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
 
 interface SaveConfirmModalProps {
@@ -23,7 +24,9 @@ export const SaveConfirmModal = memo(function SaveConfirmModal({
   onHover,
 }: SaveConfirmModalProps) {
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  useFocusTrap(dialogRef, open);
 
   useEffect(() => {
     if (!open) return;
@@ -78,6 +81,7 @@ export const SaveConfirmModal = memo(function SaveConfirmModal({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="save-confirm-title"

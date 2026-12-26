@@ -42,6 +42,7 @@ import {
   TouchPoint,
   formatKeyCode,
 } from '../game/types';
+import { handleTabListKeyDown, useFocusTrap } from '../hooks/useFocusTrap';
 import { TranslationKey, useI18n } from '../i18n';
 
 type SettingsTab = 'general' | 'mobile' | 'keyboard' | 'stats';
@@ -197,7 +198,7 @@ function SmoothSliderRow({
             {label}
           </span>
           {sublabel && (
-            <span className="block text-[10px] leading-tight text-[#F4EFE6]/50 truncate">
+            <span className="block text-[11px] leading-tight text-[#F4EFE6]/72 truncate">
               {sublabel}
             </span>
           )}
@@ -267,11 +268,11 @@ function ToggleRow({ label, sublabel, checked, onToggle }: ToggleRowProps) {
       role="switch"
       aria-checked={checked}
       onClick={onToggle}
-      className="flex w-full items-center justify-between gap-2.5 rounded-md border border-[#E8B84B]/20 bg-[#0B1320]/65 px-2.5 py-2 text-left transition-colors hover:border-[#E8B84B]/50 cursor-pointer"
+      className="flex w-full items-center justify-between gap-2.5 rounded-md border border-[#E8B84B]/22 bg-[#0B1320]/65 px-2.5 py-2 text-left transition-colors hover:border-[#E8B84B]/55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer"
     >
       <div className="min-w-0">
         <div className="text-xs font-medium text-[#F4EFE6] truncate">{label}</div>
-        <div className="text-[10px] leading-tight text-[#F4EFE6]/55 truncate">{sublabel}</div>
+        <div className="text-[11px] leading-tight text-[#F4EFE6]/72 truncate">{sublabel}</div>
       </div>
       <div
         className={`relative h-5 w-9 shrink-0 rounded-xs border transition-colors ${
@@ -376,8 +377,10 @@ export function SettingsModal({
     action: KeyboardAction;
     slot: BindingSlotKey;
   } | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const previewAreaRef = useRef<HTMLDivElement | null>(null);
   const suppressNextClickUntilRef = useRef(0);
+  useFocusTrap(dialogRef, open);
 
   useEffect(() => {
     if (open) {
@@ -598,6 +601,7 @@ export function SettingsModal({
 
   return (
     <div
+      ref={dialogRef}
       className="animate-modal-backdrop absolute inset-0 z-40 flex items-center justify-center bg-[#0B1320]/82 pl-[calc(max(0.625rem,env(safe-area-inset-left))+var(--hud-margin,0px))] pr-[calc(max(0.625rem,env(safe-area-inset-right))+var(--hud-margin,0px))] pt-[calc(max(0.625rem,env(safe-area-inset-top))+var(--hud-margin,0px))] pb-[calc(max(0.625rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))] sm:pl-[calc(max(1.25rem,env(safe-area-inset-left))+var(--hud-margin,0px))] sm:pr-[calc(max(1.25rem,env(safe-area-inset-right))+var(--hud-margin,0px))] sm:pt-[calc(max(1.25rem,env(safe-area-inset-top))+var(--hud-margin,0px))] sm:pb-[calc(max(1.25rem,env(safe-area-inset-bottom))+var(--hud-margin,0px))]"
       style={modalBackdropStyle}
       role="dialog"
@@ -635,18 +639,27 @@ export function SettingsModal({
         <div
           role="tablist"
           aria-label={t('settings.tabsAria')}
+          onKeyDown={(e) =>
+            handleTabListKeyDown(
+              e,
+              ['general', 'mobile', 'keyboard', 'stats'] as const,
+              activeTab,
+              handleSelectTab
+            )
+          }
           className="grid shrink-0 grid-cols-4 gap-1 border-b border-[#E8B84B]/18 bg-[#0B1320]/45 px-3 sm:px-4 py-2"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'general'}
+            tabIndex={activeTab === 'general' ? 0 : -1}
             onClick={() => handleSelectTab('general')}
             onMouseEnter={onHover}
-            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
+            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#E8B84B] cursor-pointer ${
               activeTab === 'general'
                 ? 'bg-[#E8B84B] text-[#0B1320]'
-                : 'text-[#F4EFE6]/70 hover:bg-[#132035] hover:text-[#F4EFE6]'
+                : 'text-[#F4EFE6]/78 hover:bg-[#132035] hover:text-[#F4EFE6]'
             }`}
           >
             <Gamepad2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -656,12 +669,13 @@ export function SettingsModal({
             type="button"
             role="tab"
             aria-selected={activeTab === 'mobile'}
+            tabIndex={activeTab === 'mobile' ? 0 : -1}
             onClick={() => handleSelectTab('mobile')}
             onMouseEnter={onHover}
-            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
+            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#E8B84B] cursor-pointer ${
               activeTab === 'mobile'
                 ? 'bg-[#E8B84B] text-[#0B1320]'
-                : 'text-[#F4EFE6]/70 hover:bg-[#132035] hover:text-[#F4EFE6]'
+                : 'text-[#F4EFE6]/78 hover:bg-[#132035] hover:text-[#F4EFE6]'
             }`}
           >
             <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -671,12 +685,13 @@ export function SettingsModal({
             type="button"
             role="tab"
             aria-selected={activeTab === 'keyboard'}
+            tabIndex={activeTab === 'keyboard' ? 0 : -1}
             onClick={() => handleSelectTab('keyboard')}
             onMouseEnter={onHover}
-            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
+            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#E8B84B] cursor-pointer ${
               activeTab === 'keyboard'
                 ? 'bg-[#E8B84B] text-[#0B1320]'
-                : 'text-[#F4EFE6]/70 hover:bg-[#132035] hover:text-[#F4EFE6]'
+                : 'text-[#F4EFE6]/78 hover:bg-[#132035] hover:text-[#F4EFE6]'
             }`}
           >
             <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -686,12 +701,13 @@ export function SettingsModal({
             type="button"
             role="tab"
             aria-selected={activeTab === 'stats'}
+            tabIndex={activeTab === 'stats' ? 0 : -1}
             onClick={() => handleSelectTab('stats')}
             onMouseEnter={onHover}
-            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors cursor-pointer ${
+            className={`inline-flex h-8 items-center justify-center gap-1 rounded-sm px-1 text-[11px] sm:text-xs font-semibold tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#E8B84B] cursor-pointer ${
               activeTab === 'stats'
                 ? 'bg-[#E8B84B] text-[#0B1320]'
-                : 'text-[#F4EFE6]/70 hover:bg-[#132035] hover:text-[#F4EFE6]'
+                : 'text-[#F4EFE6]/78 hover:bg-[#132035] hover:text-[#F4EFE6]'
             }`}
           >
             <BarChart3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -826,6 +842,12 @@ export function SettingsModal({
                     rotated90={rotated90}
                     disabled={muted}
                     onChange={(music) => onAudioChange({ music })}
+                  />
+                  <ToggleRow
+                    label={t('settings.monoAudio')}
+                    sublabel={t('settings.monoAudioSub')}
+                    checked={audioSettings.monoAudio}
+                    onToggle={() => onAudioChange({ monoAudio: !audioSettings.monoAudio })}
                   />
                 </div>
               </section>
@@ -980,6 +1002,51 @@ export function SettingsModal({
                 </div>
               </section>
             </div>
+
+            {/* Accessibility Section */}
+            <section className="space-y-2.5 border-t border-[#E8B84B]/18 pt-3.5">
+              <div className="border-b border-[#E8B84B]/15 pb-1.5">
+                <h3 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#E8B84B]">
+                  {t('settings.accessibilitySection')}
+                </h3>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <ToggleRow
+                  label={t('settings.reducedFlashes')}
+                  sublabel={t('settings.reducedFlashesSub')}
+                  checked={gameplaySettings.reducedFlashes}
+                  onToggle={() =>
+                    onGameplayChange({ reducedFlashes: !gameplaySettings.reducedFlashes })
+                  }
+                />
+                <ToggleRow
+                  label={t('settings.highContrastCombat')}
+                  sublabel={t('settings.highContrastCombatSub')}
+                  checked={gameplaySettings.highContrastCombat}
+                  onToggle={() =>
+                    onGameplayChange({
+                      highContrastCombat: !gameplaySettings.highContrastCombat,
+                    })
+                  }
+                />
+                <ToggleRow
+                  label={t('settings.visualCaptions')}
+                  sublabel={t('settings.visualCaptionsSub')}
+                  checked={gameplaySettings.visualCaptions}
+                  onToggle={() =>
+                    onGameplayChange({ visualCaptions: !gameplaySettings.visualCaptions })
+                  }
+                />
+                <ToggleRow
+                  label={t('settings.haptics')}
+                  sublabel={t('settings.hapticsSub')}
+                  checked={gameplaySettings.hapticsEnabled}
+                  onToggle={() =>
+                    onGameplayChange({ hapticsEnabled: !gameplaySettings.hapticsEnabled })
+                  }
+                />
+              </div>
+            </section>
 
             {/* Performance & Graphics Section */}
             <section className="space-y-3 border-t border-[#E8B84B]/18 pt-3.5">
@@ -1575,6 +1642,66 @@ export function SettingsModal({
                   );
                 })}
               </div>
+            </section>
+
+            {/* Best by Ship */}
+            <section className="space-y-2 border-t border-[#E8B84B]/15 pt-3">
+              <h3 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#E8B84B]">
+                {t('stats.bestByShipTitle')}
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {SHIP_IDS.map((sid) => {
+                  const rec = statsData.bestByShip?.[sid];
+                  return (
+                    <div
+                      key={sid}
+                      className="rounded-md border border-[#E8B84B]/18 bg-[#0B1320]/65 px-2.5 py-2"
+                    >
+                      <div className="text-[11px] font-semibold text-[#F6DC93] truncate">
+                        {t(`ship.${sid}.name`)}
+                      </div>
+                      {rec ? (
+                        <div className="mt-0.5 font-mono text-[10px] text-[#F4EFE6]/82 tabular-nums">
+                          <div>{rec.score.toLocaleString()}</div>
+                          <div className="text-[#7AE4FF]">W{rec.wave} · {rec.kills}</div>
+                        </div>
+                      ) : (
+                        <div className="mt-0.5 text-[10px] text-[#F4EFE6]/45">—</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Recent 5 Runs History */}
+            <section className="space-y-2 border-t border-[#E8B84B]/15 pt-3">
+              <h3 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#E8B84B]">
+                {t('stats.recentRunsTitle')}
+              </h3>
+              {statsData.recentRuns && statsData.recentRuns.length > 0 ? (
+                <div className="space-y-1.5">
+                  {statsData.recentRuns.map((run, idx) => (
+                    <div
+                      key={`${run.finishedAt}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-md border border-[#E8B84B]/15 bg-[#0B1320]/60 px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
+                    >
+                      <span className="text-[#F6DC93] font-semibold truncate">
+                        {run.shipId ? t(`ship.${run.shipId}.name`) : 'Solaris'}
+                      </span>
+                      <span className="text-[#F4EFE6]">
+                        {run.score.toLocaleString()}
+                      </span>
+                      <span className="text-[#7AE4FF]">W{run.wave}</span>
+                      <span className="text-[#F4EFE6]/72">
+                        {run.kills} · {formatDurationCompact(run.timeSec)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#F4EFE6]/55">{t('stats.noRunsYet')}</p>
+              )}
             </section>
 
             {/* Clear stats action with inline confirmation */}

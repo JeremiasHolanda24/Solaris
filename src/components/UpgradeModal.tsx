@@ -1,4 +1,4 @@
-import { CSSProperties, memo } from 'react';
+import { CSSProperties, memo, useRef } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
   UPGRADE_DEFS_BY_ID,
@@ -13,6 +13,7 @@ import {
   computeLevelGainForChoice,
   computeSentinelRepairHeal,
 } from '../game/upgradeRarity';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
 import { UPGRADE_VISUALS } from './upgradeVisuals';
 
@@ -231,8 +232,12 @@ function UpgradeModalInner({
         }
       : undefined;
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(dialogRef, isOpen);
+
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal={isOpen ? 'true' : undefined}
       aria-hidden={!isOpen}

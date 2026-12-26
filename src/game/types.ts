@@ -252,6 +252,8 @@ export interface HudSnapshot {
   shipId: ShipId;
   bastilhaShieldActive: boolean;
   countdown: number; // integer 5..0
+  tutorialStep: 0 | 1 | 2 | 3; // 0 = inactive, 1 = move, 2 = shoot target, 3 = dash
+  tutorialProgress: number; // 0..1 quantized
 }
 
 export interface Enemy {
@@ -457,6 +459,10 @@ export interface GameplaySettings {
   hudMargin: number;
   offscreenIndicators: boolean;
   cockpitDamageFx: boolean;
+  reducedFlashes: boolean;
+  highContrastCombat: boolean;
+  hapticsEnabled: boolean;
+  visualCaptions: boolean;
   mobileControls: MobileControlSettings;
   keyboardControls: KeyboardControlSettings;
   graphics: GraphicsSettings;
@@ -470,6 +476,10 @@ export const DEFAULT_GAMEPLAY_SETTINGS: GameplaySettings = {
   hudMargin: 0,
   offscreenIndicators: true,
   cockpitDamageFx: true,
+  reducedFlashes: false,
+  highContrastCombat: false,
+  hapticsEnabled: true,
+  visualCaptions: true,
   mobileControls: {
     movePos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.movePos },
     aimPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.aimPos },

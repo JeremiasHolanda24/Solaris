@@ -12,6 +12,7 @@ import {
   THRUSTER_COLOR_IDS,
 } from '../game/hangar';
 import { EffectiveQuality, ShieldColorId, ShipId, SkinId, ThrusterColorId } from '../game/types';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { TranslationKey, useI18n } from '../i18n';
 
 interface HangarModalProps {
@@ -232,6 +233,8 @@ function HangarModalInner({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleEquip, onClose, onSelectSound]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(dialogRef, true);
 
   const clampedScale = Math.max(0.85, Math.min(1.15, hudScale));
   const backdropStyle: CSSProperties | undefined =
@@ -244,6 +247,7 @@ function HangarModalInner({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t('hangar.title')}

@@ -1,4 +1,4 @@
-import { AchievementId, ENEMY_TYPE_COUNT, RunSummaryData, UpgradeRarityCounts } from './types';
+import { AchievementId, ENEMY_TYPE_COUNT, RunSummaryData, ShipId, UpgradeRarityCounts } from './types';
 
 export const STATS_STORAGE_KEY = 'solaris_stats_v1';
 export const STATS_SCHEMA_VERSION = 1;
@@ -23,6 +23,13 @@ export interface LastRunSnapshot {
   kills: number;
   timeSec: number;
   accuracyPct: number;
+  shipId?: ShipId;
+}
+
+export interface ShipBestRecord {
+  score: number;
+  wave: number;
+  kills: number;
 }
 
 export interface StoredStats {
@@ -40,6 +47,9 @@ export interface StoredStats {
   upgradesByRarity: UpgradeRarityCounts;
   totalRerollsUsed: number;
   lastRun: LastRunSnapshot | null;
+  recentRuns?: LastRunSnapshot[];
+  bestByShip?: Partial<Record<ShipId, ShipBestRecord>>;
+  killsByType?: number[];
   achievements: Record<AchievementId, number | null>;
 }
 
@@ -125,6 +135,49 @@ export function validateStats(raw: unknown): StoredStats | null {
     upgradesByRarity.legendary = safeNonNegInt(raw.upgradesByRarity.legendary);
   }
 
+  const validShipId = (val: unknown): ShipId | undefined =>
+    val === 'SOLARIS' || val === 'VESPA' || val === 'BASTILHA' || val === 'PRISMA'
+      ? val
+      : undefined;
+
+  const recentRuns: LastRunSnapshot[] = [];
+  if (Array.isArray(raw.recentRuns)) {
+    for (let i = 0; i < Math.min(5, raw.recentRuns.length); i++) {
+      const item = raw.recentRuns[i];
+      if (!isPlainObject(item)) continue;
+      recentRuns.push({
+        finishedAt: safeNonNegInt(item.finishedAt),
+        wave: safeNonNegInt(item.wave, 9999),
+        score: safeNonNegInt(item.score),
+        kills: safeNonNegInt(item.kills),
+        timeSec: Math.round(safeNonNegNum(item.timeSec, 10_000_000) * 10) / 10,
+        accuracyPct: Math.min(100, safeNonNegInt(item.accuracyPct, 100)),
+        shipId: validShipId(item.shipId),
+      });
+    }
+  }
+
+  const bestByShip: Partial<Record<ShipId, ShipBestRecord>> = {};
+  if (isPlainObject(raw.bestByShip)) {
+    for (const sid of ['SOLARIS', 'VESPA', 'BASTILHA', 'PRISMA'] as const) {
+      const rec = raw.bestByShip[sid];
+      if (isPlainObject(rec)) {
+        bestByShip[sid] = {
+          score: safeNonNegInt(rec.score),
+          wave: safeNonNegInt(rec.wave, 9999),
+          kills: safeNonNegInt(rec.kills),
+        };
+      }
+    }
+  }
+
+  const killsByType = createZeroKillsByType();
+  if (Array.isArray(raw.killsByType)) {
+    for (let i = 0; i < Math.min(ENEMY_TYPE_COUNT, raw.killsByType.length); i++) {
+      killsByType[i] = safeNonNegInt(raw.killsByType[i]);
+    }
+  }
+
   return {
     v: 1,
     updatedAt: safeNonNegInt(raw.updatedAt),
@@ -140,6 +193,9 @@ export function validateStats(raw: unknown): StoredStats | null {
     upgradesByRarity,
     totalRerollsUsed: safeNonNegInt(raw.totalRerollsUsed),
     lastRun,
+    recentRuns,
+    bestByShip,
+    killsByType,
     achievements,
   };
 }
@@ -233,14 +289,34 @@ export function recordCompletedRun(
   stats.upgradesByRarity.rare += Math.max(0, summary.upgradeRarityCounts.rare);
   stats.upgradesByRarity.legendary += Math.max(0, summary.upgradeRarityCounts.legendary);
   stats.totalRerollsUsed += Math.max(0, summary.rerollsUsed);
-  stats.lastRun = {
+  const runSnapshot: LastRunSnapshot = {
     finishedAt: now,
     wave: summary.maxWave,
     score: summary.score,
     kills: summary.kills,
     timeSec: Math.round(Math.max(0, summary.timeSec) * 10) / 10,
     accuracyPct: summary.accuracyPct,
+    shipId: summary.shipId,
   };
+  stats.lastRun = runSnapshot;
+  stats.recentRuns = [runSnapshot, ...(stats.recentRuns ?? [])].slice(0, 5);
+  const prevShipBest = stats.bestByShip?.[summary.shipId];
+  stats.bestByShip = {
+    ...(stats.bestByShip ?? {}),
+    [summary.shipId]: {
+      score: Math.max(prevShipBest?.score ?? 0, summary.score),
+      wave: Math.max(prevShipBest?.wave ?? 0, summary.maxWave),
+      kills: Math.max(prevShipBest?.kills ?? 0, summary.kills),
+    },
+  };
+  const nextKillsByType = stats.killsByType
+    ? stats.killsByType.slice(0, ENEMY_TYPE_COUNT)
+    : createZeroKillsByType();
+  while (nextKillsByType.length < ENEMY_TYPE_COUNT) nextKillsByType.push(0);
+  for (let i = 0; i < Math.min(ENEMY_TYPE_COUNT, summary.killsByType.length); i++) {
+    nextKillsByType[i] += Math.max(0, Math.floor(summary.killsByType[i] ?? 0));
+  }
+  stats.killsByType = nextKillsByType;
 
   const newlyUnlocked: AchievementId[] = [];
   const tryUnlock = (id: AchievementId, condition: boolean) => {

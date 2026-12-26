@@ -10,6 +10,7 @@ export interface AudioSettings {
   voice: number;
   ui: number;
   music: number;
+  monoAudio: boolean;
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
@@ -18,6 +19,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   voice: 0.5,
   ui: 0.85,
   music: 0.7,
+  monoAudio: false,
 };
 
 export type MusicTrack = 'menu' | 'battle' | 'boss';
@@ -182,6 +184,10 @@ export class GameAudio {
           music: shouldMigrateMusic
             ? DEFAULT_AUDIO_SETTINGS.music
             : clamp01(parsed.music ?? DEFAULT_AUDIO_SETTINGS.music, DEFAULT_AUDIO_SETTINGS.music),
+          monoAudio:
+            typeof parsed.monoAudio === 'boolean'
+              ? parsed.monoAudio
+              : DEFAULT_AUDIO_SETTINGS.monoAudio,
         };
         if (shouldMigrateMusic) {
           try {
@@ -223,6 +229,8 @@ export class GameAudio {
       voice: clamp01(partial.voice ?? this.settings.voice),
       ui: clamp01(partial.ui ?? this.settings.ui),
       music: clamp01(partial.music ?? this.settings.music, DEFAULT_AUDIO_SETTINGS.music),
+      monoAudio:
+        typeof partial.monoAudio === 'boolean' ? partial.monoAudio : this.settings.monoAudio,
     };
     this.applyBusGains();
     if (this.wantedMusicTrack && this.settings.master > 0.001) {
@@ -295,8 +303,26 @@ export class GameAudio {
     }
   }
 
+  private applyMonoMode(): void {
+    if (!this.masterBus) return;
+    try {
+      if (this.settings.monoAudio) {
+        this.masterBus.channelCount = 1;
+        this.masterBus.channelCountMode = 'explicit';
+        this.masterBus.channelInterpretation = 'speakers';
+      } else {
+        this.masterBus.channelCount = 2;
+        this.masterBus.channelCountMode = 'max';
+        this.masterBus.channelInterpretation = 'speakers';
+      }
+    } catch {
+      // Ignore Web Audio channel reconfiguration errors on restricted WebViews
+    }
+  }
+
   private applyBusGains(): void {
     if (!this.ctx || !this.masterBus || !this.sfxBus || !this.voiceBus || !this.uiBus || !this.musicBus) return;
+    this.applyMonoMode();
     const now = this.ctx.currentTime;
     const masterGain = this.muted || this.temporaryMuted ? 0 : this.settings.master;
     if (masterGain === 0) {
@@ -344,6 +370,7 @@ export class GameAudio {
       this.musicDuckGain.connect(this.musicBus);
       this.musicBus.connect(this.masterBus);
       this.masterBus.connect(this.ctx.destination);
+      this.applyMonoMode();
 
       this.masterBus.gain.setValueAtTime(this.muted ? 0 : this.settings.master, initTime);
       this.sfxBus.gain.setValueAtTime(this.settings.sfx, initTime);

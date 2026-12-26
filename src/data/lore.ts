@@ -196,8 +196,8 @@ export const LORE_ENTRIES: LoreEntry[] = [
       en: 'Orbital Dreadnought · Wave 11+',
     },
     summary: {
-      pt: 'Plataforma octogonal de latão reforçado que substitui os antigos Bastiões após a 10ª onda. Orbita o combate disparando leques triplos de esferas de plasma.',
-      en: 'Heavy octagonal brass dreadnought that replaces older Bastions past Wave 10. Orbits at mid-range and unleashes three-orb plasma spreads.',
+      pt: 'Plataforma octogonal de latão reforçado que substitui os antigos Bastiões após a 10ª onda. Orbita o combate disparando uma esfera de plasma concentrada.',
+      en: 'Heavy octagonal brass dreadnought that replaces older Bastions past Wave 10. Orbits at mid-range and fires a single concentrated plasma orb.',
     },
     imageSrc: '/src/assets/images/solaris_enemy_aegis.webp',
   },

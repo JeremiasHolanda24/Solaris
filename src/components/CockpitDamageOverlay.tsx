@@ -6,6 +6,7 @@ interface CockpitDamageOverlayProps {
   warningActive: boolean;
   repairAnimRatio?: number;
   repairPulseId: number;
+  reducedFlashes?: boolean;
 }
 
 interface StaticCockpitLayersProps {
@@ -231,7 +232,8 @@ function areCockpitPropsEqual(
     prev.hp === next.hp &&
     prev.maxHp === next.maxHp &&
     prev.warningActive === next.warningActive &&
-    prev.repairPulseId === next.repairPulseId
+    prev.repairPulseId === next.repairPulseId &&
+    Boolean(prev.reducedFlashes) === Boolean(next.reducedFlashes)
   );
 }
 
@@ -240,6 +242,7 @@ export const CockpitDamageOverlay = memo(function CockpitDamageOverlay({
   maxHp,
   warningActive,
   repairPulseId,
+  reducedFlashes = false,
 }: CockpitDamageOverlayProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stop1Ref = useRef<SVGStopElement | null>(null);
@@ -295,6 +298,7 @@ export const CockpitDamageOverlay = memo(function CockpitDamageOverlay({
       ref={containerRef}
       aria-hidden="true"
       data-warning="off"
+      data-reduced-flashes={reducedFlashes ? '1' : '0'}
       data-stage1="0"
       data-stage2="0"
       data-stage3="0"

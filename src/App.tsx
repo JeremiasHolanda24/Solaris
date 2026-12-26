@@ -1,12 +1,15 @@
 import { CSSProperties, Profiler, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   ChevronDown,
+  Crosshair,
   Download,
   ExternalLink,
   Maximize2,
   Minimize2,
+  Move,
   Play,
   Rocket,
   RotateCcw,
@@ -14,7 +17,9 @@ import {
   Save,
   Settings,
   Smartphone,
+  Swords,
   X,
+  Zap,
 } from 'lucide-react';
 import { CockpitDamageOverlay } from './components/CockpitDamageOverlay';
 import {
@@ -52,6 +57,10 @@ const loadUpgradeModal = () =>
   import('./components/UpgradeModal').then((m) => ({ default: m.UpgradeModal }));
 const loadHangarModal = () =>
   import('./components/HangarModal').then((m) => ({ default: m.HangarModal }));
+const loadModesModal = () =>
+  import('./components/ModesModal').then((m) => ({ default: m.ModesModal }));
+const loadCodexModal = () =>
+  import('./components/CodexModal').then((m) => ({ default: m.CodexModal }));
 
 const SettingsModal = lazy(loadSettingsModal);
 const TutorialModal = lazy(loadTutorialModal);
@@ -62,6 +71,8 @@ const GameOverSummary = lazy(loadGameOverSummary);
 const AchievementToast = lazy(loadAchievementToast);
 const UpgradeModal = lazy(loadUpgradeModal);
 const HangarModal = lazy(loadHangarModal);
+const ModesModal = lazy(loadModesModal);
+const CodexModal = lazy(loadCodexModal);
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS, GameAudio } from './game/audio';
 import {
   BENCHMARK_DIAGNOSTIC_SCENES,
@@ -163,15 +174,32 @@ function sanitizeHudMode(raw: unknown, fallback: HudMode): HudMode {
   return raw === 'full' || raw === 'compact' || raw === 'minimal' ? raw : fallback;
 }
 
+function prefersReducedMotionDefault(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  } catch {
+    return false;
+  }
+}
+
 function cloneDefaultGameplaySettings(): GameplaySettings {
+  const sysReducedMotion = prefersReducedMotionDefault();
   return {
-    screenShake: DEFAULT_GAMEPLAY_SETTINGS.screenShake,
+    screenShake: sysReducedMotion ? 0.2 : DEFAULT_GAMEPLAY_SETTINGS.screenShake,
     hudScale: DEFAULT_GAMEPLAY_SETTINGS.hudScale,
     hudOpacity: DEFAULT_GAMEPLAY_SETTINGS.hudOpacity,
     hudMode: DEFAULT_GAMEPLAY_SETTINGS.hudMode,
     hudMargin: DEFAULT_GAMEPLAY_SETTINGS.hudMargin,
     offscreenIndicators: DEFAULT_GAMEPLAY_SETTINGS.offscreenIndicators,
     cockpitDamageFx: DEFAULT_GAMEPLAY_SETTINGS.cockpitDamageFx,
+    reducedFlashes: sysReducedMotion ? true : DEFAULT_GAMEPLAY_SETTINGS.reducedFlashes,
+    highContrastCombat: DEFAULT_GAMEPLAY_SETTINGS.highContrastCombat,
+    hapticsEnabled: DEFAULT_GAMEPLAY_SETTINGS.hapticsEnabled,
+    visualCaptions: DEFAULT_GAMEPLAY_SETTINGS.visualCaptions,
     mobileControls: {
       movePos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.movePos },
       aimPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.aimPos },
@@ -231,6 +259,22 @@ function loadGameplaySettings(): GameplaySettings {
         typeof parsed.cockpitDamageFx === 'boolean'
           ? parsed.cockpitDamageFx
           : defaults.cockpitDamageFx,
+      reducedFlashes:
+        typeof parsed.reducedFlashes === 'boolean'
+          ? parsed.reducedFlashes
+          : defaults.reducedFlashes,
+      highContrastCombat:
+        typeof parsed.highContrastCombat === 'boolean'
+          ? parsed.highContrastCombat
+          : defaults.highContrastCombat,
+      hapticsEnabled:
+        typeof parsed.hapticsEnabled === 'boolean'
+          ? parsed.hapticsEnabled
+          : defaults.hapticsEnabled,
+      visualCaptions:
+        typeof parsed.visualCaptions === 'boolean'
+          ? parsed.visualCaptions
+          : defaults.visualCaptions,
       mobileControls: {
         movePos: sanitizeTouchPoint(rawMobile?.movePos, defaults.mobileControls.movePos),
         aimPos: sanitizeTouchPoint(rawMobile?.aimPos, defaults.mobileControls.aimPos),
@@ -314,6 +358,8 @@ const INITIAL_HUD: HudSnapshot = {
   countdown: 0,
   shipId: 'SOLARIS',
   bastilhaShieldActive: false,
+  tutorialStep: 0,
+  tutorialProgress: 0,
 };
 
 function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
@@ -349,7 +395,9 @@ function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
     a.upgradesVersion === b.upgradesVersion &&
     a.countdown === b.countdown &&
     a.shipId === b.shipId &&
-    a.bastilhaShieldActive === b.bastilhaShieldActive
+    a.bastilhaShieldActive === b.bastilhaShieldActive &&
+    a.tutorialStep === b.tutorialStep &&
+    a.tutorialProgress === b.tutorialProgress
   );
 }
 
@@ -455,6 +503,8 @@ export default function App() {
   const [fullscreenNotice, setFullscreenNotice] = useState<'preview' | 'unsupported' | null>(null);
   const fullscreenNoticeTimerRef = useRef<number | null>(null);
   const [showLore, setShowLore] = useState(false);
+  const [showModes, setShowModes] = useState(false);
+  const [showCodex, setShowCodex] = useState(false);
   const [pauseUpgradesOpen, setPauseUpgradesOpen] = useState(false);
   const pauseUpgradeTotal = useMemo(
     () => getActiveUpgrades(hud.upgrades).totalLevels,
@@ -1368,8 +1418,16 @@ export default function App() {
     }
     setShowTutorial(false);
     engineRef.current?.setTutorialActive(false);
+    if (!disableFutureTutorial) {
+      engineRef.current?.startInteractiveTutorial();
+    }
     engineRef.current?.togglePause();
   }, [disableFutureTutorial]);
+
+  const handleSkipInteractiveTutorial = useCallback(() => {
+    audioRef.current?.playUiClick('tab');
+    engineRef.current?.skipInteractiveTutorial();
+  }, []);
 
   const handleSelectUpgrade = useCallback((id: UpgradeId) => {
     engineRef.current?.selectUpgrade(id);
@@ -1531,6 +1589,22 @@ export default function App() {
             >
               <Settings className="h-[18px] w-[18px] transition-transform duration-200 group-hover:rotate-45" />
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                audioRef.current?.playUiClick('secondary');
+                setShowCodex(true);
+              }}
+              onMouseEnter={() => {
+                playHover();
+                void loadCodexModal();
+              }}
+              aria-label={t('codex.title')}
+              title={t('codex.title')}
+              className="solaris-btn-utility group flex h-11 w-11 items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer"
+            >
+              <BookOpen className="h-[18px] w-[18px]" aria-hidden="true" />
+            </button>
             {!isStandalonePwa && !isNativeApk && (
               <button
                 type="button"
@@ -1541,14 +1615,14 @@ export default function App() {
                 onMouseEnter={playHover}
                 aria-label={isFullscreen ? t('title.exitFullscreenAria') : t('title.fullscreenAria')}
                 aria-pressed={isFullscreen}
-                className="solaris-btn-utility flex h-11 items-center gap-2 px-3.5 text-[11px] font-semibold uppercase tracking-[0.1em] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer"
+                title={isFullscreen ? t('title.exitFullscreen') : t('title.fullscreen')}
+                className="solaris-btn-utility flex h-11 w-11 items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer"
               >
                 {isFullscreen ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
+                  <Minimize2 className="h-[18px] w-[18px]" aria-hidden="true" />
                 ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
+                  <Maximize2 className="h-[18px] w-[18px]" aria-hidden="true" />
                 )}
-                <span>{isFullscreen ? t('title.exitFullscreen') : t('title.fullscreen')}</span>
               </button>
             )}
           </div>
@@ -1621,6 +1695,22 @@ export default function App() {
                 />
                 <span className="relative z-10">{t('title.hangar')}</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  audioRef.current?.playUiClick('secondary');
+                  setShowModes(true);
+                }}
+                onMouseEnter={() => {
+                  playHover();
+                  void loadModesModal();
+                }}
+                className="solaris-btn-secondary inline-flex min-h-[50px] sm:min-h-[52px] items-center justify-center gap-2 px-5 font-display text-xs sm:text-sm font-semibold uppercase tracking-[0.14em] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Swords className="relative z-10 h-4 w-4 text-[#E8B84B]" aria-hidden="true" />
+                <span className="relative z-10">{t('modes.openButton')}</span>
+              </button>
             </div>
 
             {hud.highScore > 0 && (
@@ -1688,6 +1778,7 @@ export default function App() {
               maxHp={hud.maxHp}
               warningActive={warningActive}
               repairPulseId={hud.repairPulseId}
+              reducedFlashes={gameplaySettings.reducedFlashes}
             />
           </Profiler>
         ) : (
@@ -1696,6 +1787,7 @@ export default function App() {
             maxHp={hud.maxHp}
             warningActive={warningActive}
             repairPulseId={hud.repairPulseId}
+            reducedFlashes={gameplaySettings.reducedFlashes}
           />
         )
       )}
@@ -1811,6 +1903,87 @@ export default function App() {
                 opacity={mobileControls.opacity}
                 onDashPress={handleDashPress}
               />
+            </div>
+          )}
+
+          {/* Non-blocking visual caption for critical hull voice warning */}
+          {warningActive && gameplaySettings.visualCaptions && benchmarkView !== 'running' && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="pointer-events-none fixed bottom-[max(0.9rem,env(safe-area-inset-bottom))] left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded border border-[#E85D4A]/70 bg-[#1B0D10]/90 px-3 py-1.5 shadow-lg"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#FF8C7A]" aria-hidden="true" />
+              <span className="font-mono text-[11px] font-semibold tracking-[0.1em] text-[#FFE2DC] whitespace-nowrap">
+                {t('caption.hullCritical')}
+              </span>
+            </div>
+          )}
+
+          {/* Non-blocking 3-step Interactive Arena Tutorial Prompt */}
+          {isPlaying && hud.tutorialStep > 0 && benchmarkView !== 'running' && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 z-20 flex -translate-x-1/2 items-center gap-2.5 rounded-md border border-[#E8B84B]/55 bg-[#0B1320]/90 px-3 py-2 shadow-xl"
+            >
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-[#E8B84B]/45 bg-[#E8B84B]/14 text-[#F6DC93]">
+                {hud.tutorialStep === 1 && <Move className="h-4 w-4" aria-hidden="true" />}
+                {hud.tutorialStep === 2 && <Crosshair className="h-4 w-4" aria-hidden="true" />}
+                {hud.tutorialStep === 3 && <Zap className="h-4 w-4" aria-hidden="true" />}
+              </div>
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#F4EFE6] whitespace-nowrap">
+                    {hud.tutorialStep === 1
+                      ? isTouch
+                        ? t('tutorial.stepMoveTouch')
+                        : t('tutorial.stepMoveDesktop', {
+                            keys: formatMovementLabel(keyboardControls, lang),
+                          })
+                      : hud.tutorialStep === 2
+                        ? isTouch
+                          ? t('tutorial.stepShootTouch')
+                          : t('tutorial.stepShootDesktop')
+                        : isTouch
+                          ? t('tutorial.stepDashTouch')
+                          : t('tutorial.stepDashDesktop', {
+                              keys: formatBindingPair(keyboardControls.dash, lang),
+                            })}
+                  </span>
+                  <div className="flex items-center gap-1" aria-hidden="true">
+                    {[1, 2, 3].map((step) => (
+                      <span
+                        key={step}
+                        className={`h-1.5 rounded-full transition-all ${
+                          step < hud.tutorialStep
+                            ? 'w-2 bg-[#7AE4FF]'
+                            : step === hud.tutorialStep
+                              ? 'w-4 bg-[#E8B84B]'
+                              : 'w-1.5 bg-[#F4EFE6]/25'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+                {(hud.tutorialStep === 1 || hud.tutorialStep === 2) && (
+                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#F4EFE6]/14">
+                    <div
+                      className="h-full rounded-full bg-[#E8B84B] transition-all duration-100"
+                      style={{ width: `${Math.round(hud.tutorialProgress * 100)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSkipInteractiveTutorial}
+                className="pointer-events-auto ml-1 inline-flex h-8 shrink-0 items-center rounded border border-[#F4EFE6]/25 bg-[#132035] px-2.5 text-[10px] font-semibold uppercase tracking-wider text-[#F4EFE6]/80 transition-colors hover:border-[#E8B84B]/65 hover:text-[#F6DC93] cursor-pointer"
+              >
+                {t('tutorial.stepSkip')}
+              </button>
             </div>
           )}
         </>
@@ -2222,6 +2395,43 @@ export default function App() {
             onSelectSound={() => audioRef.current?.playUiClick('tab')}
             onEquipSound={() => audioRef.current?.playHangarEquip()}
             onFocusShip={(shipId: ShipId) => audioRef.current?.preloadShotSamples(shipId)}
+          />
+        </Suspense>
+      )}
+
+      {showModes && (
+        <Suspense fallback={null}>
+          <ModesModal
+            open={showModes}
+            hudScale={hudScale}
+            hudOpacity={hudOpacity}
+            hudMargin={hudMargin}
+            onStart={(mode, modifiers) => {
+              audioRef.current?.playUiClick('primary');
+              setShowModes(false);
+              engineRef.current?.startNewGame({ mode, modifiers });
+            }}
+            onClose={() => {
+              audioRef.current?.playUiClick('tab');
+              setShowModes(false);
+            }}
+            onHover={playHover}
+          />
+        </Suspense>
+      )}
+
+      {showCodex && (
+        <Suspense fallback={null}>
+          <CodexModal
+            open={showCodex}
+            hudScale={hudScale}
+            hudOpacity={hudOpacity}
+            hudMargin={hudMargin}
+            onClose={() => {
+              audioRef.current?.playUiClick('tab');
+              setShowCodex(false);
+            }}
+            onHover={playHover}
           />
         </Suspense>
       )}

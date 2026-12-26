@@ -259,6 +259,18 @@
   animation: warning-pulse 0.85s ease-in-out infinite;
 }
 
+[data-reduced-flashes='1'][data-warning='slow'] .cockpit-warning-layer,
+[data-reduced-flashes='1'][data-warning='fast'] .cockpit-warning-layer {
+  animation: none;
+  opacity: 0.34;
+}
+
+[data-reduced-flashes='1'] .cockpit-pressurize-layer,
+[data-reduced-flashes='1'] .cockpit-scan-layer {
+  animation: none;
+  opacity: 0;
+}
+
 .cockpit-crack-layer {
   opacity: 0;
   will-change: opacity;
