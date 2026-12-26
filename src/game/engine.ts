@@ -127,6 +127,14 @@ import {
   hasRareOrLegendary,
   rollUpgradeChoices,
 } from './upgradeRarity';
+import {
+  type GameMode,
+  type ModifierId,
+  computeScoreMultiplier,
+  createSeededRng,
+  getDailySeed,
+  recordDailyBest,
+} from './modes';
 
 import {
   MINI_BOSS_BASE_HP,
@@ -364,10 +372,16 @@ const BIOME_NEBULA_POOLS: readonly (readonly number[])[] = [
 const TITLE_MUSIC_MAX_WAIT_MS = 4000;
 
 // Salto de bioma (hiperespaço) ao mudar de cenário: carga, clarão (troca escondida) e chegada.
-const BIOME_JUMP_PEAK_SEC = 1.0;
-const BIOME_JUMP_TOTAL_SEC = 2.4;
-const BIOME_JUMP_ARRIVE_SEC = 1.15; // nave reaparece (já sob o clarão)
-const BIOME_JUMP_SETTLE_SEC = 2.0; // nave termina a curva e assenta no centro
+const BIOME_JUMP_PEAK_SEC = 1.0; // nave entra no portal de entrada e clarão atinge o pico
+const BIOME_JUMP_ARRIVE_SEC = 1.15; // nave emerge do portal de saída (sob o clarão)
+const BIOME_JUMP_CURVE_SEC = 1.7; // tempo da curva de saída
+const BIOME_JUMP_SETTLE_DUR_SEC = 1.3; // tempo para assentar no centro
+const BIOME_JUMP_SETTLE_SEC = BIOME_JUMP_ARRIVE_SEC + BIOME_JUMP_CURVE_SEC; // 2.85s
+const BIOME_JUMP_TOTAL_SEC = BIOME_JUMP_SETTLE_SEC + BIOME_JUMP_SETTLE_DUR_SEC; // 4.15s
+const BIOME_JUMP_PORTAL_CLOSE_START_SEC = BIOME_JUMP_ARRIVE_SEC + 0.15; // 1.30s
+const BIOME_JUMP_PORTAL_CLOSE_SEC = 1.1; // portal de saída se desfaz em 1,1 s
+const BIOME_JUMP_THRUSTER_SEC = 1.8; // chama forte (1,85) por 1,8 s, depois normal
+const BIOME_JUMP_ZOOM_PEAK = 1.2; // aproximação da câmera na troca de bioma
 
 export class SolarisEngine {
   private canvas: HTMLCanvasElement;
@@ -378,6 +392,13 @@ export class SolarisEngine {
   private onFpsSample?: (sample: FpsSample) => void;
   private onEffectiveQualityChange?: (quality: EffectiveQuality, autoReduced: boolean) => void;
   private tutorialActive = false;
+  private tutorialStep: 0 | 1 | 2 | 3 = 0;
+  private tutorialMoveDist = 0;
+  private tutorialHits = 0;
+  private gameMode: GameMode = 'standard';
+  private activeModifiers: ModifierId[] = [];
+  private scoreMultiplier = 1;
+  private goldenShowerTimer = 0;
 
   private rafId: number | null = null;
   private lastTime = 0;
@@ -601,6 +622,10 @@ export class SolarisEngine {
   private biomeJumpFromX = 0;
   private biomeJumpFromY = 0;
   private biomeJumpFromAngle = -Math.PI / 2;
+  private biomeJumpEntryX = 0;
+  private biomeJumpEntryY = 0;
+  private biomeJumpEntryAngle = -Math.PI / 2;
+  private biomeJumpZoomStart = 1;
   private onRunComplete?: (summary: RunSummaryData) => void;
 
   // Run-level counters (zero per-frame allocations)
@@ -2385,9 +2410,12 @@ export class SolarisEngine {
     if (this.isolationActive) {
       this.cleanupIsolationState();
     }
-    this.audio.stopMusic(0.2, true);
+    this.audio.setMusicPaused(false);
+    this.audio.setMusicUpgradeLow(false);
+    this.audio.stopMenuMusic(0.6, true);
     this.audio.unlock();
     this.audio.warmUp(true);
+    this.audio.preloadMusic('battle');
     this.audio.stopCutsceneAudio();
     this.audio.stopPauseHum();
     this.audio.stopWarningVoice();
@@ -3384,9 +3412,28 @@ export class SolarisEngine {
 
   private applyShipBaseStats(): void {
     const def = SHIP_DEFS[this.getActiveShipId()];
-    this.player.maxHp = def.stats.maxHp;
+    const fragilePenalty = this.activeModifiers.includes('fragileHull') ? 1 : 0;
+    this.player.maxHp = Math.max(1, def.stats.maxHp - fragilePenalty);
     this.player.dashMaxCooldown = 1.3 * def.stats.dashCooldownMult;
     this.bastilhaWaveShieldReady = def.stats.contactShieldPerWave > 0;
+  }
+
+  public getGameMode(): GameMode {
+    return this.gameMode;
+  }
+
+  public startInteractiveTutorial(): void {
+    this.tutorialStep = 1;
+    this.tutorialMoveDist = 0;
+    this.tutorialHits = 0;
+    this.emitHud();
+  }
+
+  public skipInteractiveTutorial(): void {
+    this.tutorialStep = 0;
+    this.tutorialMoveDist = 0;
+    this.tutorialHits = 0;
+    this.emitHud();
   }
 
   private resetRunUpgrades(): void {
@@ -3413,17 +3460,32 @@ export class SolarisEngine {
     }
   }
 
-  public startNewGame(): void {
+  public startNewGame(options?: { mode?: GameMode; modifiers?: ModifierId[] }): void {
     if (!this.isAutomatedTest()) {
       this.clearSavedGame();
     }
+    const mode: GameMode = options?.mode ?? 'standard';
+    const modifiers: ModifierId[] = options?.modifiers ? [...options.modifiers] : [];
+    this.gameMode = mode;
+    this.activeModifiers = modifiers;
+    this.scoreMultiplier = computeScoreMultiplier(modifiers);
+    this.goldenShowerTimer = 0;
+    this.tutorialStep = 0;
+    this.tutorialMoveDist = 0;
+    this.tutorialHits = 0;
+    this.biomeJumpT = -1;
+    this.biomeJumpPending = false;
+    if (!this.isAutomatedTest()) {
+      this.randFn = mode === 'daily' ? createSeededRng(getDailySeed()) : Math.random;
+    }
+
     this.audio.setMusicPaused(false);
     this.audio.setMusicUpgradeLow(false);
     this.audio.stopMenuMusic(0.6, true);
     this.audio.unlock();
     this.audio.warmUp(true);
     if (!this.isAutomatedTest()) {
-      this.audio.preloadMusic('battle');
+      this.audio.preloadMusic(mode === 'bossRush' ? 'boss' : 'battle');
     }
     this.activeShipId = this.hangarData.selectedShip;
     this.activeSkinId = this.hangarData.selectedSkin;
@@ -3437,9 +3499,11 @@ export class SolarisEngine {
     this.combo = 1;
     this.maxCombo = 1;
     this.comboTimer = 0;
-    this.wave = 1;
+    const startWave = mode === 'bossRush' ? 5 : 1;
+    this.wave = startWave;
     this.kills = 0;
     this.resetRunStats();
+    this.runMaxWave = startWave;
     this.arenaZoom = 1;
     this.hitstopTimer = 0;
     this.resetTimeScale();
@@ -3978,7 +4042,7 @@ export class SolarisEngine {
       this.spawnShockwave(this.player.x, this.player.y, 120, PALETTE.brass, 2.5, 0.45, true);
     }
 
-    this.prepareWave(1);
+    this.prepareWave(this.gameMode === 'bossRush' ? 5 : 1);
     this.emitHud();
     this.onCutsceneComplete?.();
   }
@@ -4267,6 +4331,9 @@ export class SolarisEngine {
     draft.unlockedHangarItems = [...this.runUnlockedHangarItems];
     const { newlyUnlocked } = recordCompletedRun(draft, this.runUnlockedAchievements);
     draft.unlockedAchievements = newlyUnlocked;
+    if (this.gameMode === 'daily') {
+      recordDailyBest(Math.round(this.score), maxWave);
+    }
     this.lastRunSummary = draft;
     this.onRunComplete?.(draft);
   }
@@ -4278,6 +4345,7 @@ export class SolarisEngine {
 
   private buildSaveSnapshot(): SolarisSaveData | null {
     if (this.isAutomatedTest()) return null;
+    if (this.gameMode !== 'standard') return null;
     if (this.playerDying || this.state === 'GAME_OVER' || this.state === 'TITLE_MENU' || this.state === 'INTRO_CUTSCENE') {
       return null;
     }
@@ -4541,6 +4609,18 @@ export class SolarisEngine {
     this.playerDying = false;
     this.playerDetonated = false;
     this.hullHealProgress = 0;
+    this.tutorialStep = 0;
+    this.tutorialMoveDist = 0;
+    this.tutorialHits = 0;
+    this.gameMode = 'standard';
+    this.activeModifiers = [];
+    this.scoreMultiplier = 1;
+    this.goldenShowerTimer = 0;
+    this.biomeJumpT = -1;
+    this.biomeJumpPending = false;
+    if (!this.isAutomatedTest()) {
+      this.randFn = Math.random;
+    }
     this.resetRunStats();
     this.resetRunUpgrades();
     this.cutsceneController?.reset();
@@ -4707,7 +4787,8 @@ export class SolarisEngine {
     this.resetAutoQualityWindow(now, 2000);
     this.clearAllInputs();
     this.spawnShockwave(p.x, p.y, 150, PALETTE.brass, 2.2, 0.4, true);
-    this.prepareWave(this.wave + 1);
+    const nextWave = this.gameMode === 'bossRush' ? this.wave + 5 : this.wave + 1;
+    this.prepareWave(nextWave);
     this.emitHud();
   }
 
@@ -4846,7 +4927,8 @@ export class SolarisEngine {
     this.upgradeRerollSeq += 1;
     this.state = 'UPGRADE';
     this.audio.setMusicUpgradeLow(true);
-    this.audio.preloadMusic((this.wave + 1) % 5 === 0 ? 'boss' : 'battle');
+    const upcomingWave = this.gameMode === 'bossRush' ? this.wave + 5 : this.wave + 1;
+    this.audio.preloadMusic(upcomingWave % 5 === 0 ? 'boss' : 'battle');
     this.resetTimeScale();
     this.clearAllInputs();
     this.resetAutoQualityWindow(performance.now(), 2000);
@@ -5069,15 +5151,23 @@ export class SolarisEngine {
       const kind = getBossKindForWave(waveNum);
       const bossName = translate(this.lang, BOSS_NAME_KEYS[kind]);
       const tagline = BOSS_TAGLINES[kind][this.lang];
-      return `${bossName.toUpperCase()}\n${tagline}`;
+      const prefix =
+        this.gameMode === 'bossRush'
+          ? `BOSS RUSH · ${Math.max(1, Math.floor(waveNum / 5))} · `
+          : this.gameMode === 'daily'
+            ? `${translate(this.lang, 'modes.daily').toUpperCase()} · `
+            : '';
+      return `${prefix}${bossName.toUpperCase()}\n${tagline}`;
     }
-    if (waveNum === 10) {
-      return translate(this.lang, 'wave.expandedZone', { wave: 10 });
-    }
-    if (waveNum === 11) {
-      return `${translate(this.lang, 'hud.wave', { wave: 11 })} · ${translate(this.lang, 'wave.newSentinels')}`;
-    }
-    return translate(this.lang, 'hud.wave', { wave: waveNum });
+    const base =
+      waveNum === 10
+        ? translate(this.lang, 'wave.expandedZone', { wave: 10 })
+        : waveNum === 11
+          ? `${translate(this.lang, 'hud.wave', { wave: 11 })} · ${translate(this.lang, 'wave.newSentinels')}`
+          : translate(this.lang, 'hud.wave', { wave: waveNum });
+    return this.gameMode === 'daily'
+      ? `${translate(this.lang, 'modes.daily').toUpperCase()} · ${base}`
+      : base;
   }
 
   private matchesSlot(code: string, slot: KeyBindingSlot): boolean {
@@ -6393,13 +6483,19 @@ export class SolarisEngine {
         this.generateCombatScenery();
       }
     }
+    if (!startBiomeJump && this.biomeJumpT >= 0) {
+      this.biomeJumpT = -1;
+      this.biomeJumpPending = false;
+    }
     if (!this.isAutomatedTest()) {
       if (waveNum > this.runMaxWave) this.runMaxWave = waveNum;
       if (waveNum % 5 === 0) {
         this.runBossWaveDamageTaken = 0;
       }
-      if (waveNum >= 10) this.tryUnlockMidRunAchievement('wave10');
-      if (waveNum >= 20) this.tryUnlockMidRunAchievement('wave20');
+      if (this.gameMode === 'standard') {
+        if (waveNum >= 10) this.tryUnlockMidRunAchievement('wave10');
+        if (waveNum >= 20) this.tryUnlockMidRunAchievement('wave20');
+      }
     }
     this.bastilhaWaveShieldReady = SHIP_DEFS[this.getActiveShipId()].stats.contactShieldPerWave > 0;
     if (!isReload && this.emergencyRepairCooldownWaves > 0) {
@@ -6412,7 +6508,7 @@ export class SolarisEngine {
       // Preload upcoming boss sprite 1 wave ahead (with decode + 1x1 GPU warm)
       this.ensureBossSpriteLoaded(getBossKindForWave(waveNum + 1));
     }
-    if (!this.isAutomatedTest()) {
+    if (!this.isAutomatedTest() || this.benchmarkActive) {
       this.audio.setMusicUpgradeLow(false);
       this.audio.playMusic(isBossWave ? 'boss' : 'battle', isReload ? 1.0 : 1.2);
     }
@@ -6467,53 +6563,67 @@ export class SolarisEngine {
     }
 
     this.waveSpawnQueue = queue;
-    this.spawnTimer = isBossWave
-      ? 0.35
-      : waveNum === 1 || waveNum === 11
-        ? 0.85
-        : waveNum >= 10
-          ? 0.45
-          : 0.65;
+    const fastWavesMult = this.activeModifiers.includes('fastWaves') ? 1 / 1.18 : 1;
+    this.spawnTimer =
+      (isBossWave
+        ? 0.35
+        : waveNum === 1 || waveNum === 11
+          ? 0.85
+          : waveNum >= 10
+            ? 0.45
+            : 0.65) * fastWavesMult;
+    if (!isReload && !isBossWave && this.activeModifiers.includes('sparkRain')) {
+      this.spawnGoldenSparkShower(3);
+      this.goldenShowerTimer = 4.2;
+    } else {
+      this.goldenShowerTimer = 0;
+    }
 
     if (waveNum === 10) {
       this.waveBanner = this.formatWaveBanner(10);
       this.waveBannerTimer = 2.8;
-      this.spawnShockwave(
-        this.width * 0.5,
-        this.height * 0.5,
-        Math.max(this.width, this.height) * 0.75,
-        PALETTE.brass,
-        2.8,
-        0.75,
-        true
-      );
+      if (!startBiomeJump) {
+        this.spawnShockwave(
+          this.width * 0.5,
+          this.height * 0.5,
+          Math.max(this.width, this.height) * 0.75,
+          PALETTE.brass,
+          2.8,
+          0.75,
+          true
+        );
+      }
       this.audio.playTelegraph();
     } else if (waveNum === 11) {
       this.waveBanner = this.formatWaveBanner(11);
       this.waveBannerTimer = 2.8;
-      this.spawnShockwave(
-        this.width * 0.5,
-        this.height * 0.5,
-        Math.max(this.width, this.height) * 0.75,
-        PALETTE.violet,
-        2.8,
-        0.75,
-        true
-      );
+      if (!startBiomeJump) {
+        this.spawnShockwave(
+          this.width * 0.5,
+          this.height * 0.5,
+          Math.max(this.width, this.height) * 0.75,
+          PALETTE.violet,
+          2.8,
+          0.75,
+          true
+        );
+      }
       this.audio.playTelegraph();
     } else if (isBossWave) {
       const bossKind = getBossKindForWave(waveNum);
       this.waveBanner = this.formatWaveBanner(waveNum);
       this.waveBannerTimer = 2.8;
-      this.spawnShockwave(
-        this.width * 0.5,
-        this.height * 0.5,
-        Math.max(this.width, this.height) * 0.6,
-        BOSS_PALETTE_COLOR[bossKind],
-        2.4,
-        0.6,
-        true
-      );
+      if (!startBiomeJump) {
+        this.spawnShockwave(
+          this.width * 0.5,
+          this.height * 0.5,
+          Math.max(this.width, this.height) * 0.6,
+          BOSS_PALETTE_COLOR[bossKind],
+          2.4,
+          0.6,
+          true
+        );
+      }
       this.audio.playTelegraph();
     } else {
       this.waveBanner = this.formatWaveBanner(waveNum);
@@ -6525,6 +6635,20 @@ export class SolarisEngine {
       this.biomeJumpFromX = this.player.x;
       this.biomeJumpFromY = this.player.y;
       this.biomeJumpFromAngle = this.player.angle;
+      this.biomeJumpZoomStart = this.arenaZoom;
+      // Portal magenta e dourado posicionado à frente da nave (direção de entrada).
+      const cx = this.width * 0.5;
+      const cy = this.height * 0.5;
+      const portalOffset = Math.min(160, Math.max(96, this.height * 0.28));
+      this.biomeJumpEntryAngle = -Math.PI / 2;
+      this.biomeJumpEntryX = cx;
+      this.biomeJumpEntryY = Math.max(this.height * 0.18, cy - portalOffset);
+      // Impacto: só o clarão, sem tremor nem ondas de choque.
+      this.shakeIntensity = 0;
+      this.phaseShakeTimer = 0;
+      for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
+        this.shockwaves[i].active = false;
+      }
       // Inimigos só aparecem depois da chegada ao bioma novo.
       this.spawnTimer = Math.max(this.spawnTimer, BIOME_JUMP_TOTAL_SEC - 0.2);
       this.audio.playBiomeJump();
@@ -7004,8 +7128,23 @@ export class SolarisEngine {
     }
   }
 
+  private spawnGoldenSparkShower(count: number): void {
+    const cx = this.width * 0.5;
+    const cy = this.height * 0.5;
+    const zoom = Math.max(0.55, this.arenaZoom);
+    const halfW = (this.width * 0.38) / zoom;
+    const halfH = (this.height * 0.38) / zoom;
+    for (let i = 0; i < count; i++) {
+      const sx = cx + (this.rand() * 2 - 1) * halfW;
+      const sy = cy + (this.rand() * 2 - 1) * halfH;
+      const a = this.rand() * Math.PI * 2;
+      const spd = 25 + this.rand() * 45;
+      this.spawnSpark(sx, sy, Math.cos(a) * spd, Math.sin(a) * spd, 9.5, 18, 'overdrive');
+    }
+  }
+
   private addScore(points: number, x?: number, y?: number): void {
-    const gained = Math.round(points * this.combo);
+    const gained = Math.round(points * this.combo * this.scoreMultiplier);
     this.applyScoreGain(gained, x, y);
   }
 
@@ -7279,18 +7418,40 @@ export class SolarisEngine {
       this.state === 'UPGRADE'
         ? this.getTargetArenaZoom()
         : 1;
-    this.arenaZoom += (targetZoom - this.arenaZoom) * Math.min(1, dt * 1.8);
-
-    if (this.phaseShakeTimer > 0) {
-      this.phaseShakeTimer = Math.max(0, this.phaseShakeTimer - dt);
-      this.shakeIntensity = Math.max(this.shakeIntensity, 3.6);
-    }
-
-    if (this.shakeIntensity > 0.05) {
-      this.shakePhase += dt;
-      this.shakeIntensity *= Math.pow(0.0022, dt);
-    } else {
+    if (this.biomeJumpT >= 0) {
+      const bt = this.biomeJumpT;
+      if (bt < 0.5) {
+        const zIn = Math.min(1, bt / 0.5);
+        const easeIn = zIn * zIn * (3 - 2 * zIn);
+        this.arenaZoom =
+          this.biomeJumpZoomStart + (BIOME_JUMP_ZOOM_PEAK - this.biomeJumpZoomStart) * easeIn;
+      } else if (bt < BIOME_JUMP_ARRIVE_SEC) {
+        this.arenaZoom = BIOME_JUMP_ZOOM_PEAK;
+      } else {
+        const zOut = Math.min(
+          1,
+          (bt - BIOME_JUMP_ARRIVE_SEC) / (BIOME_JUMP_TOTAL_SEC - BIOME_JUMP_ARRIVE_SEC)
+        );
+        const easeOut = 1 - Math.pow(1 - zOut, 2.2);
+        this.arenaZoom = BIOME_JUMP_ZOOM_PEAK + (targetZoom - BIOME_JUMP_ZOOM_PEAK) * easeOut;
+      }
+      // Sem tremor durante a troca de bioma.
+      this.phaseShakeTimer = 0;
       this.shakeIntensity = 0;
+    } else {
+      this.arenaZoom += (targetZoom - this.arenaZoom) * Math.min(1, dt * 1.8);
+
+      if (this.phaseShakeTimer > 0) {
+        this.phaseShakeTimer = Math.max(0, this.phaseShakeTimer - dt);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 3.6);
+      }
+
+      if (this.shakeIntensity > 0.05) {
+        this.shakePhase += dt;
+        this.shakeIntensity *= Math.pow(0.0022, dt);
+      } else {
+        this.shakeIntensity = 0;
+      }
     }
 
     if (this.damageFlashTimer > 0) {
@@ -7760,7 +7921,7 @@ export class SolarisEngine {
     }
   }
 
-  /** Saída da nave para o clarão (como o fim do Ato 1) e chegada no bioma novo (como a onda 1, Ato 2). */
+  /** Entrada no portal magenta/dourado à frente, troca de bioma no clarão e saída pelo portal traseiro (1,7s curva + 1,3s assentar). */
   private updatePlayerBiomeJump(): void {
     const p = this.player;
     const t = this.biomeJumpT;
@@ -7775,20 +7936,23 @@ export class SolarisEngine {
     p.invulnTimer = Math.max(p.invulnTimer, 0.3);
 
     if (t < BIOME_JUMP_PEAK_SEC) {
-      // Saída: vira para cima, vai ao centro e acelera para o clarão, esticando.
-      const turn = smooth(Math.min(1, t / 0.4));
+      // Entrada: alinha na frente do portal magenta/dourado e mergulha dentro dele.
+      const entryAngle = this.biomeJumpEntryAngle;
+      const turn = smooth(Math.min(1, t / 0.42));
       const dAng = Math.atan2(
-        Math.sin(-Math.PI / 2 - this.biomeJumpFromAngle),
-        Math.cos(-Math.PI / 2 - this.biomeJumpFromAngle)
+        Math.sin(entryAngle - this.biomeJumpFromAngle),
+        Math.cos(entryAngle - this.biomeJumpFromAngle)
       );
       p.angle = this.biomeJumpFromAngle + dAng * turn;
       const baseX = this.biomeJumpFromX + (cx - this.biomeJumpFromX) * turn;
       const baseY = this.biomeJumpFromY + (cy - this.biomeJumpFromY) * turn;
-      const run = Math.max(0, (t - 0.4) / (BIOME_JUMP_PEAK_SEC - 0.4));
-      p.x = baseX;
-      p.y = baseY - h * 0.78 * Math.pow(run, 2.2);
-      p.scaleX = 1 + 1.1 * run;
-      p.scaleY = 1 - 0.4 * run;
+      const runRaw = Math.max(0, (t - 0.42) / (BIOME_JUMP_PEAK_SEC - 0.42));
+      const dive = Math.pow(runRaw, 2.0);
+      p.x = baseX + (this.biomeJumpEntryX - baseX) * dive;
+      p.y = baseY + (this.biomeJumpEntryY - baseY) * dive;
+      const shrink = runRaw < 0.55 ? 1 : Math.max(0.001, 1 - (runRaw - 0.55) / 0.45);
+      p.scaleX = (1 + 0.85 * runRaw) * shrink;
+      p.scaleY = Math.max(0.001, (1 - 0.25 * runRaw) * shrink);
       return;
     }
 
@@ -7800,7 +7964,7 @@ export class SolarisEngine {
     const p2y = h * 0.52;
 
     if (t < BIOME_JUMP_ARRIVE_SEC) {
-      // Escondida sob o clarão, no ponto de partida da chegada.
+      // Escondida sob o clarão, pronta para emergir do portal de saída.
       p.x = p0x;
       p.y = p0y;
       p.angle = Math.atan2(p1y - p0y, p1x - p0x);
@@ -7809,13 +7973,13 @@ export class SolarisEngine {
       return;
     }
 
-    const grow = Math.min(1, 0.55 + ((t - BIOME_JUMP_ARRIVE_SEC) / 0.3) * 0.45);
-    const stretch = 1 + 0.5 * (1 - Math.min(1, (t - BIOME_JUMP_ARRIVE_SEC) / 0.6));
+    const grow = Math.min(1, 0.35 + ((t - BIOME_JUMP_ARRIVE_SEC) / 0.35) * 0.65);
+    const stretch = 1 + 0.45 * (1 - Math.min(1, (t - BIOME_JUMP_ARRIVE_SEC) / 0.65));
     p.scaleX = grow * stretch;
     p.scaleY = grow;
 
     if (t < BIOME_JUMP_SETTLE_SEC) {
-      const u = Math.min(1, Math.max(0, (t - BIOME_JUMP_ARRIVE_SEC) / (BIOME_JUMP_SETTLE_SEC - BIOME_JUMP_ARRIVE_SEC)));
+      const u = Math.min(1, Math.max(0, (t - BIOME_JUMP_ARRIVE_SEC) / BIOME_JUMP_CURVE_SEC));
       const sPar = 0.72 * u + 0.28 * (1 - Math.pow(1 - u, 2));
       const inv = 1 - sPar;
       p.x = inv * inv * p0x + 2 * inv * sPar * p1x + sPar * sPar * p2x;
@@ -7826,7 +7990,7 @@ export class SolarisEngine {
       return;
     }
 
-    const u = Math.min(1, (t - BIOME_JUMP_SETTLE_SEC) / (BIOME_JUMP_TOTAL_SEC - BIOME_JUMP_SETTLE_SEC));
+    const u = Math.min(1, (t - BIOME_JUMP_SETTLE_SEC) / BIOME_JUMP_SETTLE_DUR_SEC);
     const ease = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
     const inv = 1 - ease;
     const c2x = w * 0.53;
@@ -7971,6 +8135,12 @@ export class SolarisEngine {
       if (!this.isAutomatedTest()) {
         this.runDashesUsed += 1;
       }
+      if (this.tutorialStep === 3) {
+        this.tutorialStep = 0;
+        this.tutorialMoveDist = 0;
+        this.tutorialHits = 0;
+        this.emitHud();
+      }
       if (ilenSq > 0.0225) {
         const clampedLen = ilenSq > 1 ? 1 : Math.sqrt(ilenSq);
         p.dashDirX = ix / clampedLen;
@@ -8072,8 +8242,18 @@ export class SolarisEngine {
       }
     }
 
+    const prevPx = p.x;
+    const prevPy = p.y;
     p.x += p.vx * dt;
     p.y += p.vy * dt;
+    if (this.tutorialStep === 1) {
+      this.tutorialMoveDist += Math.hypot(p.x - prevPx, p.y - prevPy);
+      if (this.tutorialMoveDist >= 160) {
+        this.tutorialStep = 2;
+        this.tutorialHits = 0;
+        this.emitHud();
+      }
+    }
 
     // Unbounded free flight in open space (no perimeter walls).
     // Convert screen-space mouse pointer into expanded world-space coordinates for accurate aiming.
@@ -8584,6 +8764,17 @@ export class SolarisEngine {
 
   private updateWaveSpawner(dt: number): void {
     if (this.bossDeathTimer > 0) return;
+    if (
+      !this.isAutomatedTest() &&
+      this.wave % 5 !== 0 &&
+      this.activeModifiers.includes('sparkRain')
+    ) {
+      this.goldenShowerTimer -= dt;
+      if (this.goldenShowerTimer <= 0) {
+        this.goldenShowerTimer = 4.2;
+        this.spawnGoldenSparkShower(2);
+      }
+    }
     if (this.waveSpawnQueue.length > 0) {
       const liveCap =
         this.wave % 5 === 0
@@ -8603,10 +8794,12 @@ export class SolarisEngine {
             this.wave < 10
               ? Math.max(0.74, 1.28 - (this.wave - 1) * 0.065)
               : Math.max(0.32, 0.56 - (this.wave - 10) * 0.028);
-          this.spawnTimer = baseInterval * (0.78 + this.rand() * 0.42);
+          const fastWavesMult = this.activeModifiers.includes('fastWaves') ? 1 / 1.18 : 1;
+          this.spawnTimer = baseInterval * fastWavesMult * (0.78 + this.rand() * 0.42);
         }
       }
     } else if (this.enemies.length === 0 && !this.isAutomatedTest()) {
+      const nextWave = this.gameMode === 'bossRush' ? this.wave + 5 : this.wave + 1;
       if (this.waveCooldown <= 0) {
         this.waveCooldown = 1.25;
         this.audio.playWaveClear();
@@ -8615,14 +8808,14 @@ export class SolarisEngine {
         if (this.player.hp === 1) {
           this.tryUnlockMidRunAchievement('survivor');
         }
-        if ((this.wave + 1) % 5 === 0) {
+        if (nextWave % 5 === 0) {
           this.audio.preloadMusic('boss');
-          this.ensureBossSpriteLoaded(getBossKindForWave(this.wave + 1));
+          this.ensureBossSpriteLoaded(getBossKindForWave(nextWave));
         }
       } else {
         this.waveCooldown -= dt;
         if (this.waveCooldown <= 0) {
-          this.prepareWave(this.wave + 1);
+          this.prepareWave(nextWave);
         }
       }
     }
@@ -8632,9 +8825,11 @@ export class SolarisEngine {
     const px = this.player.x;
     const py = this.player.y;
     const highIntensity = this.wave >= 10;
-    const speedMult = highIntensity
-      ? 1.22 + Math.min(0.68, (this.wave - 10) * 0.05)
-      : 0.88 + (this.wave - 1) * 0.025;
+    const fastWavesMult = this.activeModifiers.includes('fastWaves') ? 1.18 : 1;
+    const speedMult =
+      (highIntensity
+        ? 1.22 + Math.min(0.68, (this.wave - 10) * 0.05)
+        : 0.88 + (this.wave - 1) * 0.025) * fastWavesMult;
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
@@ -9557,6 +9752,13 @@ export class SolarisEngine {
             if (!this.isAutomatedTest()) {
               this.runShotsHit += 1;
             }
+            if (this.tutorialStep === 2) {
+              this.tutorialHits += 1;
+              if (this.tutorialHits >= 3) {
+                this.tutorialStep = 3;
+                this.emitHud();
+              }
+            }
             if (e.type !== 'MINI_BOSS' && e.type !== 'BOSS') {
               e.vx += b.vx * 0.08;
               e.vy += b.vy * 0.08;
@@ -10141,7 +10343,7 @@ export class SolarisEngine {
     }
 
     if (overdriveScoreSum > 0) {
-      this.applyScoreGain(overdriveScoreSum, p.x, p.y);
+      this.applyScoreGain(Math.round(overdriveScoreSum * this.scoreMultiplier), p.x, p.y);
     }
 
     if (overdriveCollected > 0) {
@@ -10400,6 +10602,13 @@ export class SolarisEngine {
     const countdown = state === 'COUNTDOWN' ? Math.max(0, Math.ceil(this.countdownTimer)) : 0;
     const shipId = this.getActiveShipId();
     const bastilhaShieldActive = this.bastilhaWaveShieldReady;
+    const tutorialStep = this.tutorialStep;
+    const tutorialProgress =
+      tutorialStep === 1
+        ? quantizeHudRatio(Math.min(1, this.tutorialMoveDist / 160))
+        : tutorialStep === 2
+          ? quantizeHudRatio(Math.min(1, this.tutorialHits / 3))
+          : 0;
 
     const prev = this.lastSentHud;
     const criticalChanged =
@@ -10424,7 +10633,9 @@ export class SolarisEngine {
       prev.upgradesVersion !== upgradesVersion ||
       prev.countdown !== countdown ||
       prev.shipId !== shipId ||
-      prev.bastilhaShieldActive !== bastilhaShieldActive;
+      prev.bastilhaShieldActive !== bastilhaShieldActive ||
+      prev.tutorialStep !== tutorialStep ||
+      prev.tutorialProgress !== tutorialProgress;
 
     const rapidChanged =
       !prev ||
@@ -10498,6 +10709,8 @@ export class SolarisEngine {
       countdown,
       shipId,
       bastilhaShieldActive,
+      tutorialStep,
+      tutorialProgress,
     };
 
     this.lastSentHud = next;
@@ -10665,8 +10878,14 @@ export class SolarisEngine {
       }
       this.renderBullets(ctx);
       const playerVisible = this.player.hp > 0 || (this.playerDying && !this.playerDetonated);
+      if (this.biomeJumpT >= 0) {
+        this.renderBiomeJumpPortalsBack(ctx, w, h);
+      }
       if (playerVisible) {
         this.renderPlayer(ctx);
+      }
+      if (this.biomeJumpT >= 0) {
+        this.renderBiomeJumpPortalsFront(ctx, w, h);
       }
       this.renderParticlesAndWaves(ctx);
       if (this.effectiveQuality !== 'low') {
@@ -10727,66 +10946,171 @@ export class SolarisEngine {
     }
   }
 
-  /** Efeito de salto de bioma: faixas de luz saindo do centro (aceleram, clarão, desaceleram). */
+  /** Desenha a metade traseira (halo/vórtice) dos portais magenta e dourado em coordenadas de mundo. */
+  private renderBiomeJumpPortalsBack(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const t = this.biomeJumpT;
+    if (t < BIOME_JUMP_PEAK_SEC) {
+      const open = Math.min(1, t / 0.28);
+      this.drawBiomePortal(
+        ctx,
+        this.biomeJumpEntryX,
+        this.biomeJumpEntryY,
+        this.biomeJumpEntryAngle,
+        open,
+        t,
+        0,
+        'back',
+        true
+      );
+      return;
+    }
+    const closeEnd = BIOME_JUMP_PORTAL_CLOSE_START_SEC + BIOME_JUMP_PORTAL_CLOSE_SEC;
+    if (t < closeEnd) {
+      const p0x = w * 0.16;
+      const p0y = h * 0.79;
+      const exitAngle = Math.atan2(h * 0.745 - p0y, w * 0.27 - p0x);
+      const dissolve =
+        t <= BIOME_JUMP_PORTAL_CLOSE_START_SEC
+          ? 0
+          : Math.min(1, (t - BIOME_JUMP_PORTAL_CLOSE_START_SEC) / BIOME_JUMP_PORTAL_CLOSE_SEC);
+      this.drawBiomePortal(ctx, p0x, p0y, exitAngle, 1, t, dissolve, 'back', false);
+    }
+  }
+
+  /** Desenha o anel frontal dos portais magenta e dourado para profundidade (nave entra/sai de dentro). */
+  private renderBiomeJumpPortalsFront(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const t = this.biomeJumpT;
+    if (t < BIOME_JUMP_PEAK_SEC) {
+      const open = Math.min(1, t / 0.28);
+      this.drawBiomePortal(
+        ctx,
+        this.biomeJumpEntryX,
+        this.biomeJumpEntryY,
+        this.biomeJumpEntryAngle,
+        open,
+        t,
+        0,
+        'front',
+        true
+      );
+      return;
+    }
+    const closeEnd = BIOME_JUMP_PORTAL_CLOSE_START_SEC + BIOME_JUMP_PORTAL_CLOSE_SEC;
+    if (t < closeEnd && t < BIOME_JUMP_ARRIVE_SEC + 0.12) {
+      const p0x = w * 0.16;
+      const p0y = h * 0.79;
+      const exitAngle = Math.atan2(h * 0.745 - p0y, w * 0.27 - p0x);
+      const dissolve =
+        t <= BIOME_JUMP_PORTAL_CLOSE_START_SEC
+          ? 0
+          : Math.min(1, (t - BIOME_JUMP_PORTAL_CLOSE_START_SEC) / BIOME_JUMP_PORTAL_CLOSE_SEC);
+      this.drawBiomePortal(ctx, p0x, p0y, exitAngle, 1, t, dissolve, 'front', false);
+    }
+  }
+
+  /** Portal espacial magenta e dourado com anéis giratórios e desfazimento suave. */
+  private drawBiomePortal(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    angle: number,
+    openProgress: number,
+    time: number,
+    dissolveProgress: number,
+    layer: 'back' | 'front',
+    isEntry: boolean
+  ): void {
+    const smoothOpen = openProgress * openProgress * (3 - 2 * openProgress);
+    const fade = Math.max(0, 1 - dissolveProgress);
+    const alpha = smoothOpen * fade * fade;
+    if (alpha <= 0.01) return;
+
+    const expand = 1 + dissolveProgress * 0.42;
+    const radius = 58 * smoothOpen * expand;
+
+    ctx.save();
+    ctx.setTransform(this.renderWs, 0, 0, this.renderWs, this.renderWtX, this.renderWtY);
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    // Perspectiva elíptica perpendicular à direção de viagem da nave
+    ctx.scale(0.46, 1);
+
+    if (layer === 'back') {
+      // Halo externo magenta difuso
+      const halo = ctx.createRadialGradient(0, 0, radius * 0.35, 0, 0, radius * 1.48);
+      halo.addColorStop(0, `rgba(232, 121, 249, ${(0.72 * alpha).toFixed(3)})`);
+      halo.addColorStop(0.55, `rgba(192, 38, 211, ${(0.42 * alpha).toFixed(3)})`);
+      halo.addColorStop(1, 'rgba(192, 38, 211, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 1.48, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Núcleo profundo do portal (vórtice magenta -> centro dourado)
+      const core = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.94);
+      core.addColorStop(0, `rgba(255, 242, 200, ${(0.88 * alpha).toFixed(3)})`);
+      core.addColorStop(0.32, `rgba(232, 121, 249, ${(0.78 * alpha).toFixed(3)})`);
+      core.addColorStop(0.75, `rgba(76, 29, 149, ${(0.92 * alpha).toFixed(3)})`);
+      core.addColorStop(1, `rgba(232, 184, 75, ${(0.95 * alpha).toFixed(3)})`);
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.94, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Anel interno magenta girando anti-horário
+      ctx.save();
+      ctx.rotate(-time * 3.8);
+      ctx.strokeStyle = `rgba(240, 171, 252, ${(0.9 * alpha).toFixed(3)})`;
+      ctx.lineWidth = 4.2;
+      ctx.setLineDash([radius * 0.48, radius * 0.24]);
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.78, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // Anel externo dourado sólido
+      ctx.strokeStyle = `rgba(232, 184, 75, ${(0.96 * alpha).toFixed(3)})`;
+      ctx.lineWidth = 5.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.98, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      // Borda frontal fixa do lado da nave (efeito 3D real ao entrar/sair) com traços dourados animados
+      const lipStart = isEntry ? Math.PI * 0.52 : -Math.PI * 0.48;
+      const lipEnd = isEntry ? Math.PI * 1.48 : Math.PI * 0.48;
+
+      ctx.strokeStyle = `rgba(246, 220, 147, ${(0.95 * alpha).toFixed(3)})`;
+      ctx.lineWidth = 4.6;
+      ctx.setLineDash([radius * 0.52, radius * 0.3]);
+      ctx.lineDashOffset = -time * 52;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 1.02, lipStart, lipEnd);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.strokeStyle = `rgba(217, 70, 239, ${(0.9 * alpha).toFixed(3)})`;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.9, lipStart + 0.08, lipEnd - 0.08);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /** Impacto de troca de bioma: apenas o clarão puro no pico (sem faixas, fundo escuro, tremor ou ondas de choque). */
   private renderBiomeJump(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const t = this.biomeJumpT;
     const peak = BIOME_JUMP_PEAK_SEC;
-    // Intensidade das faixas: sobe até o pico e desce na chegada.
-    const raw = t < peak ? t / peak : 1 - (t - peak) / (BIOME_JUMP_TOTAL_SEC - peak);
-    const k = Math.max(0, Math.min(1, raw));
-    const L = t < peak ? k * k : Math.pow(k, 1.6);
-    // Clarão em torno do pico.
     let flash = 0;
-    if (t >= peak - 0.2 && t < peak) flash = (t - (peak - 0.2)) / 0.2;
-    else if (t >= peak && t < peak + 0.6) flash = 1 - (t - peak) / 0.6;
+    if (t >= peak - 0.18 && t < peak) flash = (t - (peak - 0.18)) / 0.18;
+    else if (t >= peak && t < peak + 0.58) flash = 1 - (t - peak) / 0.58;
     flash = Math.max(0, Math.min(1, flash));
 
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const maxR = Math.hypot(w, h) * 0.56;
-
+    if (flash <= 0.01) return;
     ctx.save();
-    // Escurece levemente para destacar o túnel.
-    if (L > 0.01) {
-      ctx.fillStyle = `rgba(8, 12, 28, ${(0.42 * L).toFixed(3)})`;
-      ctx.fillRect(0, 0, w, h);
-    }
-
-    const quality = this.effectiveQuality;
-    const total = this.warpStreaks.length;
-    const limit = Math.max(
-      1,
-      Math.round(total * (quality === 'low' ? 0.22 : quality === 'medium' ? 0.5 : 0.78))
-    );
-    if (L > 0.02) {
-      if (quality === 'high') ctx.globalCompositeOperation = 'lighter';
-      ctx.lineCap = 'round';
-      for (let i = 0; i < limit; i++) {
-        const ws = this.warpStreaks[i];
-        const phase = (ws.z + t * ws.speed * 0.9) % 1;
-        const head = maxR * Math.pow(phase, 1.45);
-        const len = (14 + ws.speed * maxR * 0.2) * L * (0.25 + phase);
-        const tail = Math.max(0, head - len);
-        const alpha = Math.min(1, phase * 3.2) * Math.min(1, (1 - phase) * 2.4) * (0.35 + 0.65 * L);
-        if (alpha <= 0.02) continue;
-        const cosA = Math.cos(ws.angle);
-        const sinA = Math.sin(ws.angle);
-        ctx.globalAlpha = alpha;
-        ctx.strokeStyle = ws.color;
-        ctx.lineWidth = ws.thickness * (0.6 + phase * (0.9 + L));
-        ctx.beginPath();
-        ctx.moveTo(cx + cosA * tail, cy + sinA * tail);
-        ctx.lineTo(cx + cosA * head, cy + sinA * head);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = 'source-over';
-    }
-
-    if (flash > 0.01) {
-      ctx.fillStyle = `rgba(255, 246, 232, ${(0.95 * flash).toFixed(3)})`;
-      ctx.fillRect(0, 0, w, h);
-    }
+    ctx.fillStyle = `rgba(255, 246, 232, ${(0.95 * flash).toFixed(3)})`;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   }
 
@@ -11782,7 +12106,13 @@ export class SolarisEngine {
     this.drawShipHull(
       ctx,
       p.overdriveTimer > 0 || dying,
-      dying ? 0.3 : p.dashTimer > 0 ? 1.4 : this.biomeJumpT >= 0 ? 2.2 : 1,
+      dying
+        ? 0.3
+        : p.dashTimer > 0
+          ? 1.4
+          : this.biomeJumpT >= 0 && this.biomeJumpT < BIOME_JUMP_THRUSTER_SEC
+            ? 1.85
+            : 1,
       dyingFlash
     );
 

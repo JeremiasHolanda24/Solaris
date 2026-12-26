@@ -575,7 +575,7 @@ export default function App() {
         setHud((prev) => (hudSnapshotsEqual(prev, snapshot) ? prev : snapshot));
       },
       () => {
-        if (!tutorialDisabledRef.current) {
+        if (!tutorialDisabledRef.current && engine.getGameMode() === 'standard') {
           setDisableFutureTutorial(false);
           engine.setTutorialActive(true);
           engine.togglePause();
@@ -2409,6 +2409,13 @@ export default function App() {
             onStart={(mode, modifiers) => {
               audioRef.current?.playUiClick('primary');
               setShowModes(false);
+              setSaveConfirmMode(null);
+              setRunSummary(null);
+              setShowLore(false);
+              setShowSettings(false);
+              setShowTutorial(false);
+              settingsAutoPausedRef.current = false;
+              engineRef.current?.setTutorialActive(false);
               engineRef.current?.startNewGame({ mode, modifiers });
             }}
             onClose={() => {
@@ -2416,6 +2423,7 @@ export default function App() {
               setShowModes(false);
             }}
             onHover={playHover}
+            onSelectSound={() => audioRef.current?.playUiClick('tab')}
           />
         </Suspense>
       )}

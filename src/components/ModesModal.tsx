@@ -19,6 +19,7 @@ interface ModesModalProps {
   onStart: (mode: GameMode, modifiers: ModifierId[]) => void;
   onClose: () => void;
   onHover: () => void;
+  onSelectSound: () => void;
 }
 
 export function ModesModal({
@@ -29,6 +30,7 @@ export function ModesModal({
   onStart,
   onClose,
   onHover,
+  onSelectSound,
 }: ModesModalProps) {
   const { t } = useI18n();
   const [selectedMode, setSelectedMode] = useState<GameMode>('standard');
@@ -44,6 +46,7 @@ export function ModesModal({
   const bonusPct = Math.round((multiplier - 1) * 100);
 
   const toggleModifier = (id: ModifierId) => {
+    onSelectSound();
     setModifiers((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
@@ -145,7 +148,12 @@ export function ModesModal({
                     key={m.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setSelectedMode(m.id)}
+                    onClick={() => {
+                      if (selectedMode !== m.id) {
+                        onSelectSound();
+                        setSelectedMode(m.id);
+                      }
+                    }}
                     onMouseEnter={onHover}
                     className={`flex flex-col items-start gap-1.5 rounded-md border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8B84B] cursor-pointer ${
                       active
