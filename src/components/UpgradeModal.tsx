@@ -1,5 +1,5 @@
 import { CSSProperties, memo, useRef } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Skull } from 'lucide-react';
 import {
   UPGRADE_DEFS_BY_ID,
   UpgradeChoice,
@@ -14,7 +14,8 @@ import {
   computeSentinelRepairHeal,
 } from '../game/upgradeRarity';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { useI18n } from '../i18n';
+import { TranslationKey, useI18n } from '../i18n';
+import type { RiskId } from '../game/risks';
 import { UPGRADE_VISUALS } from './upgradeVisuals';
 
 export { UPGRADE_VISUALS } from './upgradeVisuals';
@@ -25,6 +26,8 @@ interface UpgradeModalProps {
   choices: readonly UpgradeChoice[];
   rerolls: number;
   rerollSeq: number;
+  riskOffer?: RiskId | null;
+  onSelectRisk?: () => void;
   upgrades: Readonly<Record<string, number>>;
   hudScale?: number;
   hudOpacity?: number;
@@ -196,6 +199,8 @@ function UpgradeModalInner({
   choices,
   rerolls,
   rerollSeq,
+  riskOffer = null,
+  onSelectRisk,
   upgrades,
   hudScale = 1,
   hudOpacity = 1,
@@ -485,6 +490,31 @@ function UpgradeModalInner({
             );
           })}
         </div>
+
+        {riskOffer && onSelectRisk && (
+          <button
+            type="button"
+            onClick={onSelectRisk}
+            onMouseEnter={onHover}
+            className="mt-3 flex w-full cursor-pointer items-start gap-3 rounded-sm border border-[#FF7B66]/55 bg-gradient-to-r from-[#2A1217] via-[#1B0F18] to-[#120C16] px-3 py-2.5 text-left transition-colors duration-150 hover:border-[#FF9D8C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF7B66]"
+          >
+            <Skull className="mt-0.5 h-5 w-5 shrink-0 text-[#FF7B66]" aria-hidden="true" />
+            <span className="min-w-0">
+              <span className="block font-mono text-[11px] font-semibold uppercase tracking-[0.1em] text-[#FF9D8C]">
+                {t('upgrade.risk.title')} · {t(`risk.${riskOffer}.name` as TranslationKey)}
+              </span>
+              <span className="mt-0.5 block text-xs leading-relaxed text-[#F4EFE6]/80">
+                {t(`risk.${riskOffer}.gain` as TranslationKey)}
+              </span>
+              <span className="block text-xs leading-relaxed text-[#FF9D8C]">
+                {t(`risk.${riskOffer}.cost` as TranslationKey)}
+              </span>
+              <span className="mt-0.5 block font-mono text-[10px] text-[#F4EFE6]/45">
+                {t('upgrade.risk.replaces')}
+              </span>
+            </span>
+          </button>
+        )}
 
         {/* Reroll Action & Shortcut Hint */}
         <div className="mt-4 sm:mt-5 flex flex-col sm:flex-row items-center justify-between gap-2.5 border-t border-[#F4EFE6]/10 pt-3">

@@ -34,6 +34,17 @@ import {
 } from './benchmark';
 import type { CutsceneController, CutsceneHost } from './cutscene';
 import { BOSS_TAGLINES } from '../data/lore';
+import {
+  BLOOD_CONTRACT_SCORE_MULT,
+  GLASS_CANNON_DAMAGE_MULT,
+  OVERCLOCK_DASH_COOLDOWN_MULT,
+  OVERCLOCK_FIRE_RATE_MULT,
+  RISK_IDS,
+  RISK_MAX_ACTIVE,
+  RISK_MIN_WAVE,
+  isRiskId,
+  type RiskId,
+} from './risks';
 import { PALETTE, getAlphaRgba } from './palette';
 import {
   SaveSummary,
@@ -400,6 +411,7 @@ export class SolarisEngine {
   private gameMode: GameMode = 'standard';
   private activeModifiers: ModifierId[] = [];
   private scoreMultiplier = 1;
+  private riskScoreMult = 1;
   private goldenShowerTimer = 0;
 
   private rafId: number | null = null;
@@ -618,6 +630,9 @@ export class SolarisEngine {
   private pendingBossClear = false;
   private defeatedBossKinds = new Set<BossKind>();
   private offeredExclusiveCards = new Set<UpgradeId>();
+  // Cartas de risco: contrato oferecido na tela atual e contratos ativos na partida
+  private riskOffer: RiskId | null = null;
+  private risks: readonly RiskId[] = [];
   private upgrades: Record<string, number> = {};
   private upgradesVersion = 0;
   private upgradeTier: UpgradeTier | null = null;
@@ -3476,6 +3491,9 @@ export class SolarisEngine {
     this.pendingBossClear = false;
     this.defeatedBossKinds.clear();
     this.offeredExclusiveCards.clear();
+    this.risks = [];
+    this.riskOffer = null;
+    this.refreshRiskScoreMult();
     this.dashTrailSpawnAccum = 0;
     for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
       this.dashTrailPool[i].active = false;
@@ -4420,6 +4438,7 @@ export class SolarisEngine {
       skinId: this.getActiveSkinId(),
       defeatedBossKinds: Array.from(this.defeatedBossKinds),
       offeredExclusiveCards: Array.from(this.offeredExclusiveCards),
+      risks: [...this.risks],
     };
 
     if (this.state === 'UPGRADE' && this.upgradeTier !== null && this.upgradeChoices.length > 0) {
@@ -4510,6 +4529,9 @@ export class SolarisEngine {
         this.defeatedBossKinds.add(data.defeatedBossKinds[i] as BossKind);
       }
     }
+    this.risks = Array.isArray(data.risks) ? data.risks.filter(isRiskId).slice(0, RISK_MAX_ACTIVE) : [];
+    this.riskOffer = null;
+    this.refreshRiskScoreMult();
     this.offeredExclusiveCards.clear();
     if (data.offeredExclusiveCards) {
       for (let i = 0; i < data.offeredExclusiveCards.length; i++) {
@@ -4805,8 +4827,15 @@ export class SolarisEngine {
         break;
     }
 
+    this.resumeAfterUpgradeScreen();
+  }
+
+  /** Fecha a tela de upgrade e começa a próxima onda. */
+  private resumeAfterUpgradeScreen(): void {
+    const p = this.player;
     this.upgradeChoices = [];
     this.upgradeTier = null;
+    this.riskOffer = null;
     this.state = 'PLAYING';
     const now = performance.now();
     this.lastTime = now;
@@ -4816,6 +4845,43 @@ export class SolarisEngine {
     const nextWave = this.gameMode === 'bossRush' ? this.wave + 5 : this.wave + 1;
     this.prepareWave(nextWave);
     this.emitHud();
+  }
+
+  private hasRisk(id: RiskId): boolean {
+    return this.risks.length > 0 && this.risks.includes(id);
+  }
+
+  private refreshRiskScoreMult(): void {
+    this.riskScoreMult = this.hasRisk('BLOOD_CONTRACT') ? BLOOD_CONTRACT_SCORE_MULT : 1;
+  }
+
+  /** Sorteia um contrato de risco para a tela de upgrade (ou nenhum). Usa só o sorteio de jogabilidade. */
+  private rollRiskOffer(): RiskId | null {
+    if (this.wave < RISK_MIN_WAVE || this.risks.length >= RISK_MAX_ACTIVE) return null;
+    const pool = RISK_IDS.filter((id) => !this.risks.includes(id));
+    if (pool.length === 0) return null;
+    const pick = pool[Math.floor(this.grand() * pool.length)];
+    return this.grand() < 0.6 ? pick : null;
+  }
+
+  /** Aceita o contrato de risco oferecido (no lugar de uma carta normal). */
+  public selectRisk(): void {
+    if (this.state !== 'UPGRADE' || this.riskOffer === null) return;
+    const id = this.riskOffer;
+    const p = this.player;
+    this.risks = [...this.risks, id];
+    this.refreshRiskScoreMult();
+    if (id === 'GLASS_CANNON') {
+      p.maxHp = Math.max(1, p.maxHp - 1);
+      p.hp = Math.min(p.hp, p.maxHp);
+    } else if (id === 'OVERCLOCK') {
+      p.dashMaxCooldown = this.computeDashMaxCooldown();
+    }
+    this.upgradeNoRareStreak += 1;
+    this.upgradeUsedRerollThisScreen = false;
+    this.audio.playUiClick('primary');
+    this.vibrate(18);
+    this.resumeAfterUpgradeScreen();
   }
 
   public debugJumpToWave(waveNum: number): void {
@@ -4951,6 +5017,7 @@ export class SolarisEngine {
     this.upgradeChoices = choices;
     this.upgradeUsedRerollThisScreen = false;
     this.upgradeRerollSeq += 1;
+    this.riskOffer = this.rollRiskOffer();
     this.state = 'UPGRADE';
     this.audio.setMusicUpgradeLow(true);
     const upcomingWave = this.gameMode === 'bossRush' ? this.wave + 5 : this.wave + 1;
@@ -6114,6 +6181,8 @@ export class SolarisEngine {
         this.selectUpgradeByIndex(1);
       } else if (code === 'Digit3' || code === 'Numpad3') {
         this.selectUpgradeByIndex(2);
+      } else if (code === 'Digit4' || code === 'Numpad4') {
+        this.selectRisk();
       } else if (code === 'KeyR') {
         this.rerollUpgrades();
       }
@@ -7176,7 +7245,7 @@ export class SolarisEngine {
   }
 
   private addScore(points: number, x?: number, y?: number): void {
-    const gained = Math.round(points * this.combo * this.scoreMultiplier);
+    const gained = Math.round(points * this.combo * this.scoreMultiplier * this.riskScoreMult);
     this.applyScoreGain(gained, x, y);
   }
 
@@ -7990,7 +8059,9 @@ export class SolarisEngine {
     }
 
     if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
-    if (p.fireTimer > 0) p.fireTimer = Math.max(0, p.fireTimer - dt);
+    if (p.fireTimer > 0) {
+      p.fireTimer = Math.max(0, p.fireTimer - dt * (this.hasRisk('OVERCLOCK') ? OVERCLOCK_FIRE_RATE_MULT : 1));
+    }
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - dt);
     if (p.dashBufferTimer > 0) p.dashBufferTimer = Math.max(0, p.dashBufferTimer - dt);
     if (p.recoil > 0) p.recoil = Math.max(0, p.recoil - dt * 10);
@@ -8296,7 +8367,9 @@ export class SolarisEngine {
       const muzzleY = p.y + Math.sin(p.angle) * 22;
       const bulletSpeed = (isOverdrive ? 820 : 740) * (sentinelLvl > 0 ? 1.12 : 1);
       const bulletDamage =
-        1 * (1 + 0.25 * this.getUpgradeLevel('damage') + 0.15 * prismLvl + 0.2 * hydraLvl);
+        1 *
+        (1 + 0.25 * this.getUpgradeLevel('damage') + 0.15 * prismLvl + 0.2 * hydraLvl) *
+        (this.hasRisk('GLASS_CANNON') ? GLASS_CANNON_DAMAGE_MULT : 1);
       const pierceCount =
         this.getUpgradeLevel('piercing') + prismLvl + shipDef.stats.pierceBonus;
       const multiLvl = this.getUpgradeLevel('multiShot');
@@ -8480,7 +8553,8 @@ export class SolarisEngine {
 
   private computeDashMaxCooldown(): number {
     const shipMult = SHIP_DEFS[this.getActiveShipId()].stats.dashCooldownMult;
-    const base = 1.3 * shipMult * Math.pow(0.85, this.getUpgradeLevel('dashCooldown'));
+    const riskMult = this.hasRisk('OVERCLOCK') ? OVERCLOCK_DASH_COOLDOWN_MULT : 1;
+    const base = 1.3 * shipMult * riskMult * Math.pow(0.85, this.getUpgradeLevel('dashCooldown'));
     return this.getUpgradeLevel('reaperCore') > 0 ? base * 0.75 : base;
   }
 
@@ -10023,7 +10097,7 @@ export class SolarisEngine {
       this.spawnSpark(ex, ey, Math.cos(a) * spd, Math.sin(a) * spd, 8.0, 15, 'overdrive');
     }
 
-    if (this.player.hp < this.player.maxHp) {
+    if (this.player.hp < this.player.maxHp && !this.hasRisk('BLOOD_CONTRACT')) {
       let activeRepairCores = 0;
       for (let i = 0; i < this.sparks.length; i++) {
         if (this.sparks[i].kind === 'repair') activeRepairCores++;
@@ -10322,7 +10396,7 @@ export class SolarisEngine {
     }
 
     if (overdriveScoreSum > 0) {
-      this.applyScoreGain(Math.round(overdriveScoreSum * this.scoreMultiplier), p.x, p.y);
+      this.applyScoreGain(Math.round(overdriveScoreSum * this.scoreMultiplier * this.riskScoreMult), p.x, p.y);
     }
 
     if (overdriveCollected > 0) {
@@ -10576,6 +10650,8 @@ export class SolarisEngine {
     const upgradeChoices = state === 'UPGRADE' ? this.upgradeChoices : EMPTY_UPGRADE_CHOICES;
     const upgradeRerolls = this.upgradeRerolls;
     const upgradeRerollSeq = this.upgradeRerollSeq;
+    const riskOffer = this.riskOffer;
+    const risks = this.risks;
     const upgradesVersion = this.upgradesVersion;
     const upgradesRef = upgradesVersion > 0 ? this.upgrades : EMPTY_UPGRADES;
     const countdown = state === 'COUNTDOWN' ? Math.max(0, Math.ceil(this.countdownTimer)) : 0;
@@ -10609,6 +10685,8 @@ export class SolarisEngine {
       prev.upgradeChoices !== upgradeChoices ||
       prev.upgradeRerolls !== upgradeRerolls ||
       prev.upgradeRerollSeq !== upgradeRerollSeq ||
+      prev.riskOffer !== riskOffer ||
+      prev.risks !== risks ||
       prev.upgradesVersion !== upgradesVersion ||
       prev.countdown !== countdown ||
       prev.shipId !== shipId ||
@@ -10683,6 +10761,8 @@ export class SolarisEngine {
       upgradeChoices,
       upgradeRerolls,
       upgradeRerollSeq,
+      riskOffer,
+      risks,
       upgrades: upgradesRef,
       upgradesVersion,
       countdown,
