@@ -3461,10 +3461,12 @@ export class SolarisEngine {
   }
 
   public startNewGame(options?: { mode?: GameMode; modifiers?: ModifierId[] }): void {
-    if (!this.isAutomatedTest()) {
+    const mode: GameMode = options?.mode ?? 'standard';
+    // Só o modo padrão substitui o save; Desafio Diário e Boss Rush nunca salvam,
+    // então não podem apagar o "Continuar" da partida normal.
+    if (!this.isAutomatedTest() && mode === 'standard') {
       this.clearSavedGame();
     }
-    const mode: GameMode = options?.mode ?? 'standard';
     const modifiers: ModifierId[] = options?.modifiers ? [...options.modifiers] : [];
     this.gameMode = mode;
     this.activeModifiers = modifiers;
