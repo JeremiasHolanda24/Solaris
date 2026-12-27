@@ -9134,8 +9134,8 @@ export class SolarisEngine {
               e.x,
               e.y,
               angleToPlayer,
-              3,
-              0.28,
+              1,
+              0,
               orbSpeed,
               9,
               3.4,
@@ -14351,8 +14351,11 @@ export class SolarisEngine {
     const isLow = this.effectiveQuality === 'low';
     const isMedium = this.effectiveQuality === 'medium';
 
-    // Pass 1: Medium quality halo pass for large enemy orbs (cached glow sprite avoids per-bullet arc paths)
-    if (isMedium) {
+    const denseCommon =
+      this.wave % 5 !== 0 && (this.enemies.length >= 20 || this.bullets.length >= 30);
+
+    // Pass 1: Medium quality halo pass for large enemy orbs (skipped during dense common waves)
+    if (isMedium && !denseCommon) {
       const orbHalo = this.getGlowSprite(PALETTE.coralBright, 24);
       ctx.globalAlpha = 0.34;
       for (let i = 0; i < this.bullets.length; i++) {
@@ -14425,7 +14428,9 @@ export class SolarisEngine {
     const odSrcX = odFrame * odSheet.cellPx;
     const isLow = this.effectiveQuality === 'low';
     const isHigh = this.effectiveQuality === 'high';
-    const repairGlow = !isLow ? this.getGlowSprite('#7AE4FF', 20) : null;
+    const denseCommon =
+      this.wave % 5 !== 0 && (this.enemies.length >= 20 || this.sparks.length >= 20);
+    const repairGlow = !isLow && !denseCommon ? this.getGlowSprite('#7AE4FF', 20) : null;
     const repairSprites = this.ensureRepairSparkSprites();
     let transformDirty = false;
 
@@ -14539,6 +14544,7 @@ export class SolarisEngine {
       ctx.setTransform(ws, 0, 0, ws, wtX, wtY);
     }
 
+    const denseCommon = !isLow && this.wave % 5 !== 0 && this.enemies.length >= 20;
     const scanLimit = Math.min(PARTICLE_POOL_SIZE, this.getMaxActiveParticles());
     for (let i = 0; i < scanLimit; i++) {
       const pt = this.particles[i];
@@ -14548,6 +14554,7 @@ export class SolarisEngine {
       }
       if (pt.kind === 'smoke') {
         const alpha = Math.max(0, pt.life / pt.maxLife);
+        if (denseCommon && alpha < 0.14) continue;
         ctx.globalAlpha = alpha * 0.42;
         const drawR = Math.max(1, pt.size) * 1.4;
         const sprite = this.getParticleCircleSprite(pt.color);
@@ -14557,9 +14564,11 @@ export class SolarisEngine {
       }
     }
 
+    const skipFaint = denseCommon && scratch.length > 28;
     for (let k = 0; k < scratch.length; k++) {
       const pt = this.particles[scratch[k]];
       const alpha = Math.max(0, pt.life / pt.maxLife);
+      if (skipFaint && alpha < 0.16) continue;
 
       if (pt.kind === 'shard') {
         const sheet = this.getParticleShardSheet(pt.color);
@@ -14612,7 +14621,7 @@ export class SolarisEngine {
       } else {
         ctx.globalAlpha = alpha;
         const r = Math.max(0.6, pt.size * (0.4 + 0.6 * alpha));
-        if (r <= (isHigh ? 4.5 : 5) || isLow) {
+        if (r <= (denseCommon ? 6.2 : isHigh ? 4.5 : 5) || isLow) {
           ctx.fillStyle = pt.color;
           ctx.fillRect(pt.x - r, pt.y - r, r * 2, r * 2);
         } else {
@@ -14659,7 +14668,10 @@ export class SolarisEngine {
       ctx.globalCompositeOperation = 'lighter';
     }
 
-    // 1. Dash trail glows (skipped on low quality to reduce overdraw)
+    const denseCommon =
+      !isLow && this.wave % 5 !== 0 && (this.enemies.length >= 20 || this.bullets.length >= 30);
+
+    // 1. Dash trail glows (skipped on low quality; faint nodes culled in dense common waves)
     if (!isLow) {
       const dashGlow = this.getGlowSprite('#3EC1B0', 24);
       for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
@@ -14670,13 +14682,14 @@ export class SolarisEngine {
           continue;
         }
         const alpha = Math.max(0, node.life / node.maxLife);
+        if (denseCommon && alpha < 0.14) continue;
         ctx.globalAlpha = alpha * 0.45;
         ctx.drawImage(dashGlow, node.x - glowR, node.y - glowR, glowR * 2, glowR * 2);
       }
     }
 
-    // 2. Large enemy bullet halos (skipped on low quality to reduce overdraw)
-    if (!isLow) {
+    // 2. Large enemy bullet halos (skipped on low quality and dense common waves to reduce overdraw)
+    if (!isLow && !denseCommon) {
       const bulletHalo = this.getGlowSprite(PALETTE.coralBright, 28);
       ctx.globalAlpha = 0.58;
       for (let i = 0; i < this.bullets.length; i++) {
