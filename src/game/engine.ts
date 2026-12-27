@@ -91,6 +91,7 @@ import {
   EffectiveQuality,
   Enemy,
   EnemyType,
+  EliteMod,
   FloatingText,
   FpsSample,
   GameState,
@@ -233,6 +234,16 @@ import {
   type BiomeJumpPose,
   type BiomeJumpTransform,
 } from './biomeJump';
+import {
+  ELITE_BASE_CHANCE,
+  ELITE_CHANCE_PER_WAVE,
+  ELITE_COLORS,
+  ELITE_MAX_ALIVE,
+  ELITE_MAX_CHANCE,
+  ELITE_MIN_WAVE,
+  ELITE_SWIFT_SPEED_MULT,
+  ELITE_VOLATILE_BULLETS,
+} from './elites';
 
 
 const SPRITE_URLS = {
@@ -6832,10 +6843,29 @@ export class SolarisEngine {
     enemy.bossSubStep = 0;
     enemy.bossTimer = 0;
     enemy.bossAngle2 = enemy.angle;
+    enemy.elite = this.rollEliteMod(type, enemy);
+    if (enemy.elite === 'ARMORED') {
+      enemy.hp = Math.round(enemy.hp * 2.2);
+      enemy.maxHp = enemy.hp;
+      enemy.radius *= 1.12;
+    }
     this.enemies.push(enemy);
     if (type === 'MINI_BOSS' || type === 'BOSS') {
       this.emitHud();
     }
+  }
+
+  /** Sorteia o modificador elite (só ondas avançadas, nunca em chefes, teste ou benchmark). */
+  private rollEliteMod(type: EnemyType, enemy: Enemy): EliteMod | undefined {
+    if (type === 'MINI_BOSS' || type === 'BOSS' || type === 'MINI_SCOUT') return undefined;
+    if (this.isAutomatedTest() || this.tutorialActive || this.wave < ELITE_MIN_WAVE) return undefined;
+    let alive = 0;
+    for (let i = 0; i < this.enemies.length; i++) if (this.enemies[i].elite) alive++;
+    if (alive >= ELITE_MAX_ALIVE) return undefined;
+    const chance = Math.min(ELITE_MAX_CHANCE, ELITE_BASE_CHANCE + (this.wave - ELITE_MIN_WAVE) * ELITE_CHANCE_PER_WAVE);
+    if (this.grand() >= chance) return undefined;
+    const r = this.grand();
+    return r < 0.4 ? 'ARMORED' : r < 0.75 ? 'VOLATILE' : 'SWIFT';
   }
 
   private getParticleBudget(): number {
@@ -8805,13 +8835,14 @@ export class SolarisEngine {
     const py = this.player.y;
     const highIntensity = this.wave >= 10;
     const fastWavesMult = this.activeModifiers.includes('fastWaves') ? 1.18 : 1;
-    const speedMult =
+    const baseSpeedMult =
       (highIntensity
         ? 1.22 + Math.min(0.68, (this.wave - 10) * 0.05)
         : 0.88 + (this.wave - 1) * 0.025) * fastWavesMult;
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
+      const speedMult = e.elite === 'SWIFT' ? baseSpeedMult * ELITE_SWIFT_SPEED_MULT : baseSpeedMult;
       if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
       if (e.dashHitCooldown && e.dashHitCooldown > 0) {
         e.dashHitCooldown = Math.max(0, e.dashHitCooldown - dt);
@@ -9896,6 +9927,7 @@ export class SolarisEngine {
     const ex = e.x;
     const ey = e.y;
     const etype = e.type;
+    const eliteMod = e.elite;
     this.releaseEnemyAt(index);
     this.kills += 1;
     if (!this.isAutomatedTest()) {
@@ -9983,7 +10015,29 @@ export class SolarisEngine {
                       ? 30
                       : 50;
 
-    this.addScore(Math.round(basePoints * sideBonusMult), ex, ey);
+    const eliteScoreMult = eliteMod ? (eliteMod === 'ARMORED' ? 2 : 1.6) : 1;
+    this.addScore(Math.round(basePoints * sideBonusMult * eliteScoreMult), ex, ey);
+    if (eliteMod === 'VOLATILE' && !fromChain) {
+      // Instável: dispara um anel de tiros ao morrer.
+      this.spawnShockwave(ex, ey, 70, ELITE_COLORS.VOLATILE, 2.6, 0.32, false);
+      for (let k = 0; k < ELITE_VOLATILE_BULLETS; k++) {
+        if (this.freeBullets.length <= 0) break;
+        const a = (k * Math.PI * 2) / ELITE_VOLATILE_BULLETS + Math.PI / ELITE_VOLATILE_BULLETS;
+        this.spawnBullet(
+          ex + Math.cos(a) * 16,
+          ey + Math.sin(a) * 16,
+          Math.cos(a) * 185,
+          Math.sin(a) * 185,
+          5,
+          1,
+          false,
+          1.5,
+          ELITE_COLORS.VOLATILE,
+          0,
+          etype
+        );
+      }
+    }
 
     const primaryColor =
       etype === 'STRIKER' || etype === 'LANCER'
@@ -10854,6 +10908,7 @@ export class SolarisEngine {
       if (isoScene !== 'bg_player') {
         this.renderSparks(ctx);
         this.renderEnemies(ctx);
+        this.renderEliteMarkers(ctx);
       }
       this.renderBullets(ctx);
       const playerVisible = this.player.hp > 0 || (this.playerDying && !this.playerDetonated);
@@ -13291,6 +13346,38 @@ export class SolarisEngine {
     };
     this.enemyRotatedSheetCache.set(key, sheet);
     return sheet;
+  }
+
+  /** Anel colorido ao redor dos inimigos elite para o jogador reconhecer o perigo à distância. */
+  private renderEliteMarkers(ctx: CanvasRenderingContext2D): void {
+    let drawn = false;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.elite) continue;
+      if (
+        e.x < this.viewMinX - 40 ||
+        e.x > this.viewMaxX + 40 ||
+        e.y < this.viewMinY - 40 ||
+        e.y > this.viewMaxY + 40
+      ) {
+        continue;
+      }
+      if (!drawn) {
+        ctx.save();
+        drawn = true;
+      }
+      ctx.setTransform(this.renderWs, 0, 0, this.renderWs, this.renderWtX + e.x * this.renderWs, this.renderWtY + e.y * this.renderWs);
+      const pulse = 0.65 + 0.35 * Math.sin(this.ambientTime * 6 + e.id);
+      ctx.strokeStyle = ELITE_COLORS[e.elite];
+      ctx.globalAlpha = 0.55 + 0.35 * pulse;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash(e.elite === 'VOLATILE' ? [4, 4] : e.elite === 'SWIFT' ? [10, 5] : []);
+      ctx.lineDashOffset = -this.ambientTime * 24;
+      ctx.beginPath();
+      ctx.arc(0, 0, e.radius + 7 + pulse * 2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (drawn) ctx.restore();
   }
 
   private renderEnemies(ctx: CanvasRenderingContext2D): void {

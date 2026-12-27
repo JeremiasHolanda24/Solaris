@@ -256,10 +256,15 @@ export interface HudSnapshot {
   tutorialProgress: number; // 0..1 quantized
 }
 
+/** Modificador de inimigo elite: Blindado (mais vida), Instável (explode ao morrer) ou Veloz. */
+export type EliteMod = 'ARMORED' | 'VOLATILE' | 'SWIFT';
+
 export interface Enemy {
   id: number;
   /** Estado do gerador aleatório próprio do inimigo (usado só no Desafio Diário). */
   rngState: number;
+  /** Elite (ondas avançadas): bônus de pontos em troca de um perigo extra. */
+  elite?: EliteMod;
   type: EnemyType;
   x: number;
   y: number;
