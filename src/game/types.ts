@@ -258,6 +258,8 @@ export interface HudSnapshot {
 
 export interface Enemy {
   id: number;
+  /** Estado do gerador aleatório próprio do inimigo (usado só no Desafio Diário). */
+  rngState: number;
   type: EnemyType;
   x: number;
   y: number;
