@@ -419,6 +419,23 @@ export class SolarisEngine {
   private rand(): number {
     return this.randFn();
   }
+  /**
+   * Sorteio "de jogabilidade" (ondas, posições e comportamento dos inimigos, cartas, drops).
+   * No Desafio Diário vem de um gerador semeado e refeito a cada onda, independente do FPS;
+   * nos outros modos é idêntico ao rand() de sempre. O visual usa sempre rand().
+   */
+  private gameplayRngFn: (() => number) | null = null;
+  private grand(): number {
+    return this.gameplayRngFn ? this.gameplayRngFn() : this.randFn();
+  }
+  /** Sorteio do comportamento de UM inimigo (cada um tem seu gerador, então a ordem de quadros não importa). */
+  private erand(e: Enemy): number {
+    if (!this.gameplayRngFn) return this.randFn();
+    const s = (e.rngState = (e.rngState + 0x6d2b79f5) >>> 0);
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
   private activeParticleCount = 0;
 
   // Benchmark Mode state (completely isolated from saves, high scores, and user settings)
@@ -1113,6 +1130,7 @@ export class SolarisEngine {
         aiTimer: 0,
         targetAngle: 0,
         spin: 0,
+        rngState: 0,
         phase: 1,
         lastPhaseFx: 1,
         phaseSparkTimer: 0,
@@ -3478,7 +3496,8 @@ export class SolarisEngine {
     this.biomeJumpT = -1;
     this.biomeJumpPending = false;
     if (!this.isAutomatedTest()) {
-      this.randFn = mode === 'daily' ? createSeededRng(getDailySeed()) : Math.random;
+      this.randFn = Math.random;
+      this.gameplayRngFn = mode === 'daily' ? createSeededRng(getDailySeed()) : null;
     }
 
     this.audio.setMusicPaused(false);
@@ -4620,6 +4639,7 @@ export class SolarisEngine {
     this.goldenShowerTimer = 0;
     this.biomeJumpT = -1;
     this.biomeJumpPending = false;
+    this.gameplayRngFn = null;
     if (!this.isAutomatedTest()) {
       this.randFn = Math.random;
     }
@@ -4672,7 +4692,7 @@ export class SolarisEngine {
       guaranteedIds: [],
       excludeIds: prevIds,
       upgrades: this.upgrades,
-      rand: () => this.rand(),
+      rand: () => this.grand(),
     });
 
     for (let i = 0; i < choices.length; i++) {
@@ -4912,7 +4932,7 @@ export class SolarisEngine {
       candidates,
       guaranteedIds,
       upgrades: this.upgrades,
-      rand: () => this.rand(),
+      rand: () => this.grand(),
     });
 
     // Mark exclusive boss cards as offered so each appears at most once per run
@@ -6471,6 +6491,10 @@ export class SolarisEngine {
   }
 
   private prepareWave(waveNum: number, isReload = false): void {
+    if (this.gameMode === 'daily') {
+      // Cada onda parte de uma semente própria: o que aconteceu antes não muda as ondas seguintes.
+      this.gameplayRngFn = createSeededRng((getDailySeed() ^ Math.imul(waveNum, 0x9e3779b1)) >>> 0);
+    }
     if (!isReload) {
       this.applyPendingAutoQualityIfReady(performance.now());
     }
@@ -6527,10 +6551,10 @@ export class SolarisEngine {
       const escortCount = Math.max(0, Math.min(BOSS_ESCORT_MAX, rawEscorts, qualityCap));
       for (let i = 0; i < escortCount; i++) {
         if (waveNum > 10) {
-          const er = this.rand();
+          const er = this.grand();
           queue.push(er < 0.4 ? 'WRAITH' : er < 0.72 ? 'LANCER' : 'PRISM');
         } else {
-          queue.push(this.rand() < 0.54 ? 'SCOUT' : 'STRIKER');
+          queue.push(this.grand() < 0.54 ? 'SCOUT' : 'STRIKER');
         }
       }
     } else {
@@ -6539,7 +6563,7 @@ export class SolarisEngine {
       const totalCount = 2 + Math.round(effectiveWave * 1.5);
 
       for (let i = 0; i < totalCount; i++) {
-        const r = this.rand();
+        const r = this.grand();
         if (waveNum === 1) {
           queue.push('SCOUT');
         } else if (waveNum === 2) {
@@ -6680,7 +6704,7 @@ export class SolarisEngine {
         Math.abs(this.player.x - cx) > halfW + 140 || Math.abs(this.player.y - cy) > halfH + 140;
 
       if (playerFarOffscreen) {
-        const ang = this.rand() * Math.PI * 2;
+        const ang = this.grand() * Math.PI * 2;
         const spawnDist = Math.max(halfW, halfH) * 0.65 + 140;
         x = this.player.x + Math.cos(ang) * spawnDist;
         y = this.player.y + Math.sin(ang) * spawnDist;
@@ -6689,19 +6713,19 @@ export class SolarisEngine {
         const maxX = cx + halfW;
         const minY = cy - halfH;
         const maxY = cy + halfH;
-        const side = Math.floor(this.rand() * 4);
+        const side = Math.floor(this.grand() * 4);
         if (side === 0) {
-          x = minX + this.rand() * (maxX - minX);
+          x = minX + this.grand() * (maxX - minX);
           y = minY - margin;
         } else if (side === 1) {
           x = maxX + margin;
-          y = minY + this.rand() * (maxY - minY);
+          y = minY + this.grand() * (maxY - minY);
         } else if (side === 2) {
-          x = minX + this.rand() * (maxX - minX);
+          x = minX + this.grand() * (maxX - minX);
           y = maxY + margin;
         } else {
           x = minX - margin;
-          y = minY + this.rand() * (maxY - minY);
+          y = minY + this.grand() * (maxY - minY);
         }
       }
     }
@@ -6779,6 +6803,8 @@ export class SolarisEngine {
     if (!enemy) return;
     enemy.id = this.nextEnemyId++;
     enemy.type = type;
+    // Semente própria do inimigo (só no Desafio Diário): seu comportamento não depende do FPS.
+    enemy.rngState = this.gameplayRngFn ? Math.floor(this.grand() * 4294967296) >>> 0 : 0;
     enemy.x = x;
     enemy.y = y;
     enemy.vx = 0;
@@ -6789,7 +6815,7 @@ export class SolarisEngine {
     enemy.maxHp = hp;
     enemy.hitFlash = 0;
     enemy.aiState = 'APPROACH';
-    enemy.aiTimer = type === 'MINI_BOSS' || type === 'BOSS' ? 1.25 : 1.0 + this.rand() * 1.1;
+    enemy.aiTimer = type === 'MINI_BOSS' || type === 'BOSS' ? 1.25 : 1.0 + this.erand(enemy) * 1.1;
     enemy.targetAngle = enemy.angle;
     enemy.spin = this.rand() * Math.PI * 2;
     enemy.phase = 1;
@@ -7137,10 +7163,10 @@ export class SolarisEngine {
     const halfW = (this.width * 0.38) / zoom;
     const halfH = (this.height * 0.38) / zoom;
     for (let i = 0; i < count; i++) {
-      const sx = cx + (this.rand() * 2 - 1) * halfW;
-      const sy = cy + (this.rand() * 2 - 1) * halfH;
-      const a = this.rand() * Math.PI * 2;
-      const spd = 25 + this.rand() * 45;
+      const sx = cx + (this.grand() * 2 - 1) * halfW;
+      const sy = cy + (this.grand() * 2 - 1) * halfH;
+      const a = this.grand() * Math.PI * 2;
+      const spd = 25 + this.grand() * 45;
       this.spawnSpark(sx, sy, Math.cos(a) * spd, Math.sin(a) * spd, 9.5, 18, 'overdrive');
     }
   }
@@ -8681,9 +8707,9 @@ export class SolarisEngine {
     const spanW = halfW * 2;
     for (let k = 0; k < count; k++) {
       const frac = count === 1 ? 0.5 : k / (count - 1);
-      const bx = startX + frac * spanW + (this.rand() - 0.5) * 48;
-      const by = topY - this.rand() * 45;
-      const driftX = (this.rand() - 0.5) * 38;
+      const bx = startX + frac * spanW + (this.erand(e) - 0.5) * 48;
+      const by = topY - this.erand(e) * 45;
+      const driftX = (this.erand(e) - 0.5) * 38;
       this.spawnBullet(bx, by, driftX, spd, 6.5, 1, false, 4.8, color, 0, e.type);
     }
   }
@@ -8797,7 +8823,7 @@ export class SolarisEngine {
               ? Math.max(0.74, 1.28 - (this.wave - 1) * 0.065)
               : Math.max(0.32, 0.56 - (this.wave - 10) * 0.028);
           const fastWavesMult = this.activeModifiers.includes('fastWaves') ? 1 / 1.18 : 1;
-          this.spawnTimer = baseInterval * fastWavesMult * (0.78 + this.rand() * 0.42);
+          this.spawnTimer = baseInterval * fastWavesMult * (0.78 + this.grand() * 0.42);
         }
       }
     } else if (this.enemies.length === 0 && !this.isAutomatedTest()) {
@@ -8927,7 +8953,7 @@ export class SolarisEngine {
             this.spawnShockwave(e.x, e.y, 56, PALETTE.cyanBright, 2, 0.24, false);
             e.patternIndex = pat + 1;
             e.aiState = 'APPROACH';
-            e.aiTimer = 1.65 + this.rand() * 0.75;
+            e.aiTimer = 1.65 + this.erand(e) * 0.75;
           }
         }
       } else if (e.type === 'STRIKER') {
@@ -8962,7 +8988,7 @@ export class SolarisEngine {
           }
         } else if (e.aiState === 'ACTION') {
           e.aiTimer -= dt;
-          if (this.rand() < 0.7) {
+          if (this.erand(e) < 0.7) {
             this.spawnParticle(e.x, e.y, -e.vx * 0.15, -e.vy * 0.15, 2.6, 0.2, PALETTE.coral, 0.9, 'spark');
           }
           if (e.aiTimer <= 0) {
@@ -8975,7 +9001,7 @@ export class SolarisEngine {
           e.aiTimer -= dt;
           if (e.aiTimer <= 0) {
             e.aiState = 'APPROACH';
-            e.aiTimer = (highIntensity ? 0.9 : 1.25) + this.rand() * 0.8;
+            e.aiTimer = (highIntensity ? 0.9 : 1.25) + this.erand(e) * 0.8;
           }
         }
       } else if (e.type === 'LANCER') {
@@ -9061,7 +9087,7 @@ export class SolarisEngine {
           e.aiTimer -= dt;
           if (e.aiTimer <= 0) {
             e.aiState = 'APPROACH';
-            e.aiTimer = 1.05 + this.rand() * 0.75;
+            e.aiTimer = 1.05 + this.erand(e) * 0.75;
           }
         }
       } else if (e.type === 'BASTION') {
@@ -9103,7 +9129,7 @@ export class SolarisEngine {
             );
             this.spawnShockwave(e.x, e.y, 58, PALETTE.coral, 2, 0.25, false);
             e.aiState = 'APPROACH';
-            e.aiTimer = (highIntensity ? 1.65 : 2.25) + this.rand() * 0.85;
+            e.aiTimer = (highIntensity ? 1.65 : 2.25) + this.erand(e) * 0.85;
           }
         }
       } else if (e.type === 'AEGIS') {
@@ -9144,7 +9170,7 @@ export class SolarisEngine {
             );
             this.spawnShockwave(e.x, e.y, 64, PALETTE.brass, 2.2, 0.28, false);
             e.aiState = 'APPROACH';
-            e.aiTimer = 1.7 + this.rand() * 0.8;
+            e.aiTimer = 1.7 + this.erand(e) * 0.8;
           }
         }
       } else if (e.type === 'MINI_BOSS' || e.type === 'BOSS') {
@@ -9264,7 +9290,7 @@ export class SolarisEngine {
             e.aiTimer -= dt;
             if (e.aiTimer <= 0) {
               e.aiState = 'APPROACH';
-              e.aiTimer = 0.9 + this.rand() * 0.35;
+              e.aiTimer = 0.9 + this.erand(e) * 0.35;
             }
           }
         } else if (bKind === 'REAPER') {
@@ -9340,7 +9366,7 @@ export class SolarisEngine {
             e.aiTimer -= dt;
             if (e.aiTimer <= 0) {
               e.aiState = 'APPROACH';
-              e.aiTimer = 0.85 + this.rand() * 0.35;
+              e.aiTimer = 0.85 + this.erand(e) * 0.35;
             }
           }
         } else if (bKind === 'PRISM_MOTHER') {
@@ -9385,7 +9411,7 @@ export class SolarisEngine {
             e.aiTimer -= dt;
             if (e.aiTimer <= 0) {
               e.aiState = 'APPROACH';
-              e.aiTimer = 0.65 + this.rand() * 0.3;
+              e.aiTimer = 0.65 + this.erand(e) * 0.3;
             }
           }
         } else if (bKind === 'DREADNOUGHT') {
@@ -9542,7 +9568,7 @@ export class SolarisEngine {
             e.aiTimer -= dt;
             if (e.aiTimer <= 0) {
               e.aiState = 'APPROACH';
-              e.aiTimer = 0.72 + this.rand() * 0.32;
+              e.aiTimer = 0.72 + this.erand(e) * 0.32;
             }
           }
         } else {
@@ -9892,12 +9918,12 @@ export class SolarisEngine {
     // Drop overdrive sparks & optional repair core
     const sparkCount = isMainBoss ? 14 : 8;
     for (let s = 0; s < sparkCount; s++) {
-      const a = (s / sparkCount) * Math.PI * 2 + this.rand() * 0.3;
-      const spd = 85 + this.rand() * 110;
+      const a = (s / sparkCount) * Math.PI * 2 + this.grand() * 0.3;
+      const spd = 85 + this.grand() * 110;
       this.spawnSpark(ex, ey, Math.cos(a) * spd, Math.sin(a) * spd, 10.0, 20, 'overdrive');
     }
     if (this.player.hp < this.player.maxHp) {
-      const a = this.rand() * Math.PI * 2;
+      const a = this.grand() * Math.PI * 2;
       this.spawnSpark(ex, ey, Math.cos(a) * 55, Math.sin(a) * 55, 12.0, 50, 'repair');
     }
 
@@ -10041,8 +10067,8 @@ export class SolarisEngine {
     const sparkCount =
       etype === 'BASTION' || etype === 'AEGIS' ? 3 : etype === 'MINI_SCOUT' ? 1 : 2;
     for (let s = 0; s < sparkCount; s++) {
-      const a = this.rand() * Math.PI * 2;
-      const spd = 70 + this.rand() * 80;
+      const a = this.grand() * Math.PI * 2;
+      const spd = 70 + this.grand() * 80;
       this.spawnSpark(ex, ey, Math.cos(a) * spd, Math.sin(a) * spd, 8.0, 15, 'overdrive');
     }
 
@@ -10062,9 +10088,9 @@ export class SolarisEngine {
               : etype === 'SCOUT' || etype === 'WRAITH'
                 ? 0.06 + criticalBonus * 0.5
                 : 0;
-        if (this.rand() < repairChance) {
-          const a = this.rand() * Math.PI * 2;
-          const spd = 42 + this.rand() * 44;
+        if (this.grand() < repairChance) {
+          const a = this.grand() * Math.PI * 2;
+          const spd = 42 + this.grand() * 44;
           this.spawnSpark(ex, ey, Math.cos(a) * spd, Math.sin(a) * spd, 11.5, 50, 'repair');
         }
       }

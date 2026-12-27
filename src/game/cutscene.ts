@@ -358,6 +358,7 @@ export class CutsceneController {
         aiTimer: 1,
         targetAngle: Math.PI * 0.82,
         spin: 0,
+        rngState: 0,
       },
       alive: true,
       alpha: 1,
