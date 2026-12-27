@@ -62,6 +62,16 @@ const pt = {
   'hud.pause': 'Pausar',
   'hud.resume': 'Continuar',
   'hud.dash': 'Impulso',
+  'hud.ability': 'Habilidade',
+  'ability.SOLAR_PULSE.name': 'Pulso Solar',
+  'ability.SOLAR_PULSE.desc': 'Onda de energia que fere inimigos próximos e apaga tiros inimigos. Recarga 18 s.',
+  'ability.FRENZY.name': 'Frenesi',
+  'ability.FRENZY.desc': 'Por 4 s, atira muito mais rápido. Recarga 20 s.',
+  'ability.BARRIER.name': 'Barreira',
+  'ability.BARRIER.desc': 'Por 2,5 s fica invulnerável e apaga tiros que chegam perto. Recarga 22 s.',
+  'ability.PRISM_NOVA.name': 'Nova Prismática',
+  'ability.PRISM_NOVA.desc': 'Dispara 20 raios perfurantes em todas as direções. Recarga 16 s.',
+  'hangar.ability': 'Habilidade (tecla E)',
   'hud.touchGuide': '{moveSide} mover · {aimSide} mirar',
 
   // Pause & Lore Modal
@@ -673,6 +683,16 @@ const en: Record<TranslationKey, string> = {
   'hud.pause': 'Pause',
   'hud.resume': 'Resume',
   'hud.dash': 'Dash',
+  'hud.ability': 'Ability',
+  'ability.SOLAR_PULSE.name': 'Solar Pulse',
+  'ability.SOLAR_PULSE.desc': 'Energy wave that hurts nearby enemies and wipes enemy shots. 18 s cooldown.',
+  'ability.FRENZY.name': 'Frenzy',
+  'ability.FRENZY.desc': 'Fire much faster for 4 s. 20 s cooldown.',
+  'ability.BARRIER.name': 'Barrier',
+  'ability.BARRIER.desc': 'Invulnerable for 2.5 s and erases shots that get close. 22 s cooldown.',
+  'ability.PRISM_NOVA.name': 'Prism Nova',
+  'ability.PRISM_NOVA.desc': 'Fires 20 piercing beams in every direction. 16 s cooldown.',
+  'hangar.ability': 'Ability (E key)',
   'hud.touchGuide': '{moveSide} move · {aimSide} aim',
 
   // Pause & Lore Modal

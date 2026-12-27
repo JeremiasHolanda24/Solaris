@@ -1,3 +1,4 @@
+import type { AbilityKind } from './abilities';
 import type { Lang } from '../i18n';
 
 export type GameState =
@@ -230,6 +231,9 @@ export interface HudSnapshot {
   overdriveRatio: number; // 0..1
   overdriveActive: boolean;
   dashReadyRatio: number; // 0..1
+  abilityReadyRatio: number; // 0..1 (recarga da habilidade ativa da nave)
+  abilityActive: boolean; // efeito com duração em andamento
+  abilityKind: AbilityKind;
   kills: number;
   maxCombo: number;
   waveBanner: string | null;

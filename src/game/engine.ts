@@ -233,6 +233,17 @@ import {
   type BiomeJumpPose,
   type BiomeJumpTransform,
 } from './biomeJump';
+import {
+  ABILITY_BY_SHIP,
+  ABILITY_KEY,
+  BARRIER_CAST_CLEAR_RADIUS,
+  BARRIER_CLEAR_RADIUS,
+  FRENZY_FIRE_MULT,
+  PRISM_NOVA_BULLETS,
+  SOLAR_PULSE_DAMAGE,
+  SOLAR_PULSE_RADIUS,
+  type AbilityKind,
+} from './abilities';
 
 
 const SPRITE_URLS = {
@@ -450,6 +461,10 @@ export class SolarisEngine {
   private benchmarkActiveBossKind: BossKind | null = null;
   private benchmarkLastProgressEmitMs = 0;
   private benchmarkDashTimer = 3.2;
+  // Habilidade ativa da nave (tecla E / botão no celular)
+  private abilityCooldown = 0;
+  private abilityTimer = 0;
+  private abilityFxAccum = 0;
   private benchmarkEscortTimer = 0;
   private benchmarkResults: BenchmarkPassResult[] = [];
   private benchmarkRecorder: BenchmarkRecorder | null = null;
@@ -2623,6 +2638,7 @@ export class SolarisEngine {
     this.player.dashTimer = 0;
     this.player.dashCooldown = 0;
     this.player.dashBufferTimer = 0;
+    this.resetAbility();
     this.player.overdriveCharge = 0;
     this.player.overdriveTimer = 0;
     this.player.scaleX = 1;
@@ -2768,6 +2784,7 @@ export class SolarisEngine {
     this.player.dashTimer = 0;
     this.player.dashCooldown = 0;
     this.player.dashBufferTimer = 0;
+    this.resetAbility();
     this.player.overdriveCharge = 0;
     this.player.overdriveTimer = 0;
     this.player.scaleX = 1;
@@ -3080,6 +3097,7 @@ export class SolarisEngine {
     this.player.dashTimer = 0;
     this.player.dashCooldown = 0;
     this.player.dashBufferTimer = 0;
+    this.resetAbility();
     this.player.overdriveCharge = 0;
     this.player.overdriveTimer = 0;
     this.player.scaleX = 1;
@@ -3556,6 +3574,7 @@ export class SolarisEngine {
     this.player.dashTimer = 0;
     this.player.dashCooldown = 0;
     this.player.dashBufferTimer = 0;
+    this.resetAbility();
     this.player.overdriveCharge = 0;
     this.player.overdriveTimer = 0;
     this.player.scaleX = 1;
@@ -4573,6 +4592,7 @@ export class SolarisEngine {
     p.hp = data.hp;
     p.fireTimer = 0;
     p.dashTimer = 0;
+    this.resetAbility();
     p.dashCooldown = 0;
     p.dashBufferTimer = 0;
     p.dashMaxCooldown = data.dashMaxCooldown;
@@ -5144,6 +5164,106 @@ export class SolarisEngine {
     if (this.state !== 'PLAYING' || this.playerDying) return;
     this.audio.unlock();
     this.player.dashBufferTimer = 0.16;
+  }
+
+  /** Habilidade ativa da nave: Pulso Solar, Frenesi, Barreira ou Nova Prismática. */
+  public triggerAbility(): void {
+    if (this.state !== 'PLAYING' || this.playerDying || this.isAutomatedTest()) return;
+    if (this.tutorialActive || this.biomeJumpT >= 0) return;
+    if (this.abilityCooldown > 0 || this.abilityTimer > 0) return;
+    this.audio.unlock();
+    this.castAbility();
+  }
+
+  private resetAbility(): void {
+    this.abilityCooldown = 0;
+    this.abilityTimer = 0;
+    this.abilityFxAccum = 0;
+  }
+
+  private getActiveAbilityKind(): AbilityKind {
+    return ABILITY_BY_SHIP[this.getActiveShipId()].kind;
+  }
+
+  /** Remove tiros inimigos dentro do raio. */
+  private clearEnemyBulletsInRadius(x: number, y: number, radius: number): void {
+    const r2 = radius * radius;
+    for (let i = this.bullets.length - 1; i >= 0; i--) {
+      const b = this.bullets[i];
+      if (b.fromPlayer) continue;
+      const dx = b.x - x;
+      const dy = b.y - y;
+      if (dx * dx + dy * dy <= r2) this.releaseBulletAt(i);
+    }
+  }
+
+  private castAbility(): void {
+    const p = this.player;
+    const def = ABILITY_BY_SHIP[this.getActiveShipId()];
+    this.abilityCooldown = def.cooldown;
+    this.abilityFxAccum = 0;
+    this.audio.playDash();
+    this.vibrate(22);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 5);
+
+    switch (def.kind) {
+      case 'SOLAR_PULSE': {
+        this.spawnShockwave(p.x, p.y, SOLAR_PULSE_RADIUS, def.color, 3.4, 0.45, false);
+        this.spawnShockwave(p.x, p.y, SOLAR_PULSE_RADIUS * 0.6, '#FFF2C8', 2.2, 0.3, false);
+        this.spawnBurst(p.x, p.y, 18, def.color, 220, 3, true);
+        this.clearEnemyBulletsInRadius(p.x, p.y, SOLAR_PULSE_RADIUS);
+        const dmg = SOLAR_PULSE_DAMAGE * (1 + 0.25 * this.getUpgradeLevel('damage'));
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          const foe = this.enemies[j];
+          if (!foe) continue;
+          const fdx = foe.x - p.x;
+          const fdy = foe.y - p.y;
+          const hitR = SOLAR_PULSE_RADIUS + foe.radius;
+          if (fdx * fdx + fdy * fdy <= hitR * hitR) {
+            foe.hp -= dmg;
+            foe.hitFlash = 0.1;
+            if (foe.hp <= 0) this.destroyEnemy(j);
+          }
+        }
+        break;
+      }
+      case 'FRENZY': {
+        this.abilityTimer = def.duration;
+        this.spawnShockwave(p.x, p.y, 90, def.color, 2.6, 0.35, false);
+        this.spawnBurst(p.x, p.y, 14, def.color, 190, 2.6, true);
+        break;
+      }
+      case 'BARRIER': {
+        this.abilityTimer = def.duration;
+        p.invulnTimer = Math.max(p.invulnTimer, def.duration);
+        this.spawnShockwave(p.x, p.y, BARRIER_CAST_CLEAR_RADIUS, def.color, 3, 0.4, false);
+        this.spawnBurst(p.x, p.y, 14, def.color, 170, 2.6, true);
+        this.clearEnemyBulletsInRadius(p.x, p.y, BARRIER_CAST_CLEAR_RADIUS);
+        break;
+      }
+      case 'PRISM_NOVA': {
+        const dmg = 2.2 * (1 + 0.25 * this.getUpgradeLevel('damage'));
+        const pierce = 2 + this.getUpgradeLevel('piercing') + this.getUpgradeLevel('prismLens');
+        this.spawnShockwave(p.x, p.y, 120, def.color, 3, 0.4, false);
+        this.spawnBurst(p.x, p.y, 16, def.color, 200, 2.8, true);
+        for (let k = 0; k < PRISM_NOVA_BULLETS; k++) {
+          const a = p.angle + (k * Math.PI * 2) / PRISM_NOVA_BULLETS;
+          this.spawnBullet(
+            p.x + Math.cos(a) * 18,
+            p.y + Math.sin(a) * 18,
+            Math.cos(a) * 700,
+            Math.sin(a) * 700,
+            4.5,
+            dmg,
+            true,
+            1.15,
+            def.color,
+            pierce
+          );
+        }
+        break;
+      }
+    }
   }
 
   public getState(): GameState {
@@ -6174,6 +6294,9 @@ export class SolarisEngine {
 
       if (!wasHeld && this.matchesSlot(code, this.keyboardControls.dash)) {
         this.player.dashBufferTimer = 0.14;
+      }
+      if (!wasHeld && code === ABILITY_KEY) {
+        this.triggerAbility();
       }
     }
   };
@@ -7993,6 +8116,20 @@ export class SolarisEngine {
     if (p.fireTimer > 0) p.fireTimer = Math.max(0, p.fireTimer - dt);
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - dt);
     if (p.dashBufferTimer > 0) p.dashBufferTimer = Math.max(0, p.dashBufferTimer - dt);
+    if (this.abilityCooldown > 0) this.abilityCooldown = Math.max(0, this.abilityCooldown - dt);
+    if (this.abilityTimer > 0) {
+      this.abilityTimer = Math.max(0, this.abilityTimer - dt);
+      if (this.getActiveAbilityKind() === 'BARRIER') {
+        // Barreira: mantém a nave invulnerável e apaga tiros que chegam perto.
+        p.invulnTimer = Math.max(p.invulnTimer, 0.12);
+        this.clearEnemyBulletsInRadius(p.x, p.y, BARRIER_CLEAR_RADIUS);
+        this.abilityFxAccum += dt;
+        if (this.abilityFxAccum >= 0.3) {
+          this.abilityFxAccum = 0;
+          this.spawnShockwave(p.x, p.y, 46, ABILITY_BY_SHIP[this.getActiveShipId()].color, 2, 0.3, false);
+        }
+      }
+    }
     if (p.recoil > 0) p.recoil = Math.max(0, p.recoil - dt * 10);
 
     if (p.overdriveTimer > 0) {
@@ -8287,7 +8424,8 @@ export class SolarisEngine {
         (isOverdrive ? 0.115 : 0.155) *
         shipDef.stats.fireRateMult *
         Math.pow(0.88, fireRateLvl) *
-        (hydraLvl > 0 ? 0.88 : 1);
+        (hydraLvl > 0 ? 0.88 : 1) *
+        (this.abilityTimer > 0 && this.getActiveAbilityKind() === 'FRENZY' ? FRENZY_FIRE_MULT : 1);
       p.recoil = 1;
       p.scaleX = 0.88;
       p.scaleY = 1.12;
@@ -10557,6 +10695,10 @@ export class SolarisEngine {
     const overdriveRatio = quantizeHudRatio(p.overdriveCharge / 100);
     const overdriveActive = p.overdriveTimer > 0;
     const dashReadyRatio = quantizeHudRatio(1 - p.dashCooldown / p.dashMaxCooldown);
+    const abilityDef = ABILITY_BY_SHIP[this.getActiveShipId()];
+    const abilityReadyRatio = quantizeHudRatio(1 - this.abilityCooldown / abilityDef.cooldown);
+    const abilityActive = this.abilityTimer > 0;
+    const abilityKind = abilityDef.kind;
     const kills = this.kills;
     const maxCombo = this.maxCombo;
     const waveBanner = this.waveBanner;
@@ -10625,6 +10767,9 @@ export class SolarisEngine {
       prev.comboTimerRatio !== comboTimerRatio ||
       prev.overdriveRatio !== overdriveRatio ||
       prev.dashReadyRatio !== dashReadyRatio ||
+      prev.abilityReadyRatio !== abilityReadyRatio ||
+      prev.abilityActive !== abilityActive ||
+      prev.abilityKind !== abilityKind ||
       prev.bossHpRatio !== bossHpRatio ||
       prev.damageFlashRatio !== damageFlashRatio ||
       prev.repairAnimRatio !== repairAnimRatio ||
@@ -10666,6 +10811,9 @@ export class SolarisEngine {
       overdriveRatio,
       overdriveActive,
       dashReadyRatio,
+      abilityReadyRatio,
+      abilityActive,
+      abilityKind,
       kills,
       maxCombo,
       waveBanner,

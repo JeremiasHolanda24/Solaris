@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Pause, Play, Settings, Shield, Zap } from 'lucide-react';
+import { Pause, Play, Settings, Shield, Sparkles, Zap } from 'lucide-react';
 import {
   BossKind,
   HudMode,
@@ -12,6 +12,7 @@ import {
 } from '../game/types';
 import { DEFAULT_SHIELD_COLOR_ID, SHIELD_COLOR_DEFS } from '../game/hangar';
 import { TranslationKey, useI18n } from '../i18n';
+import type { AbilityKind } from '../game/abilities';
 import { UPGRADE_VISUALS } from './upgradeVisuals';
 
 const numberFormatCache = new Map<string, Intl.NumberFormat>();
@@ -514,15 +515,92 @@ export const DashButtonHud = memo(function DashButtonHud({
   );
 });
 
+interface AbilityButtonHudProps {
+  readyRatio: number;
+  active: boolean;
+  kind: AbilityKind;
+  dashPos: TouchPoint;
+  dashScale: number;
+  opacity: number;
+  onPress: () => void;
+}
+
+export const AbilityButtonHud = memo(function AbilityButtonHud({
+  readyRatio,
+  active,
+  kind,
+  dashPos,
+  dashScale,
+  opacity,
+  onPress,
+}: AbilityButtonHudProps) {
+  const { t } = useI18n();
+  const ready = readyRatio >= 0.99;
+  const offset = DASH_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, readyRatio)));
+  // Fica logo acima do botão de impulso, sem depender de mais uma posição configurável.
+  const top = Math.max(0.12, dashPos.y - 0.24);
+
+  return (
+    <div
+      className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2"
+      style={{ left: `${dashPos.x * 100}%`, top: `${top * 100}%`, opacity }}
+    >
+      <button
+        type="button"
+        onTouchStart={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onPress();
+        }}
+        onClick={onPress}
+        aria-label={t(`ability.${kind}.name` as TranslationKey)}
+        style={{ transform: `scale(${dashScale})` }}
+        className={`relative flex h-16 w-16 flex-col items-center justify-center rounded-full border transition-transform duration-100 active:scale-95 cursor-pointer ${
+          active
+            ? 'border-[#7AE4FF] bg-[#10303F]/90 text-[#7AE4FF]'
+            : ready
+              ? 'border-[#E888FF] bg-[#241335]/90 text-[#E888FF]'
+              : 'border-[#E888FF]/25 bg-[#0B1320]/75 text-[#F4EFE6]/45'
+        }`}
+      >
+        <svg
+          viewBox="0 0 64 64"
+          className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+          aria-hidden="true"
+        >
+          <circle cx="32" cy="32" r={DASH_RADIUS} fill="none" stroke="rgba(232, 136, 255, 0.16)" strokeWidth="2.5" />
+          <circle
+            cx="32"
+            cy="32"
+            r={DASH_RADIUS}
+            fill="none"
+            stroke={ready ? '#E888FF' : '#A863B8'}
+            strokeWidth="2.5"
+            strokeDasharray={DASH_CIRCUMFERENCE}
+            strokeDashoffset={offset}
+            strokeLinecap="round"
+          />
+        </svg>
+        <Sparkles className="h-5 w-5" />
+        <span className="mt-0.5 text-[10px] font-medium tracking-wide">{t('hud.ability')}</span>
+      </button>
+    </div>
+  );
+});
+
 interface MobileControlsHudProps {
   fixedSticks: boolean;
   moveSideCap: string;
   aimSideLower: string;
   dashReadyRatio: number;
+  abilityReadyRatio: number;
+  abilityActive: boolean;
+  abilityKind: AbilityKind;
   dashPos: TouchPoint;
   dashScale: number;
   opacity: number;
   onDashPress: () => void;
+  onAbilityPress: () => void;
 }
 
 export const MobileControlsHud = memo(function MobileControlsHud({
@@ -530,10 +608,14 @@ export const MobileControlsHud = memo(function MobileControlsHud({
   moveSideCap,
   aimSideLower,
   dashReadyRatio,
+  abilityReadyRatio,
+  abilityActive,
+  abilityKind,
   dashPos,
   dashScale,
   opacity,
   onDashPress,
+  onAbilityPress,
 }: MobileControlsHudProps) {
   const { t } = useI18n();
   return (
@@ -551,6 +633,15 @@ export const MobileControlsHud = memo(function MobileControlsHud({
         dashScale={dashScale}
         opacity={opacity}
         onDashPress={onDashPress}
+      />
+      <AbilityButtonHud
+        readyRatio={abilityReadyRatio}
+        active={abilityActive}
+        kind={abilityKind}
+        dashPos={dashPos}
+        dashScale={dashScale}
+        opacity={opacity}
+        onPress={onAbilityPress}
       />
     </>
   );
