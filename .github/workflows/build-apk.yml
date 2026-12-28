@@ -169,7 +169,47 @@ jobs:
             echo "::warning::Secret DEBUG_KEYSTORE_B64 não configurado: cada build gera uma assinatura nova e o Android pode exigir desinstalar o app antigo."
           fi
 
+      - name: Preparar a chave de assinatura fixa (Secrets, igual ao Terras de Ferrugem)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/solaris.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/solaris.jks" >> "$GITHUB_ENV"
+            python3 - << 'PY'
+          import re
+          p = 'android/app/build.gradle'
+          s = open(p, encoding='utf-8').read()
+          block = """    def ksFile = System.getenv('KEYSTORE_FILE')
+              signingConfigs {
+                  solaris {
+                      storeFile file(ksFile)
+                      storePassword System.getenv('KEYSTORE_PASSWORD')
+                      keyAlias System.getenv('KEY_ALIAS')
+                      keyPassword System.getenv('KEY_PASSWORD')
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.solaris
+                  }
+          """
+          s, n = re.subn(r'    buildTypes \{\n', lambda m: block, s, count=1)
+          if n != 1:
+              raise SystemExit('ERRO: buildTypes não encontrado em android/app/build.gradle')
+          open(p, 'w', encoding='utf-8').write(s)
+          print('Assinatura fixa configurada no build.gradle')
+          PY
+            echo "Assinando com a chave fixa dos Secrets (KEYSTORE_B64)."
+          else
+            echo "Sem KEYSTORE_B64 nos Secrets: usando a chave de debug restaurada acima (se houver)."
+          fi
+
       - name: Compilar APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           cd android
           chmod +x gradlew
