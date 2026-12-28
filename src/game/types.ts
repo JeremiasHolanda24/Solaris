@@ -385,6 +385,7 @@ export interface MobileControlSettings {
   movePos: TouchPoint;
   aimPos: TouchPoint;
   dashPos: TouchPoint;
+  abilityPos: TouchPoint;
   stickScale: number; // 0.65..1.45
   dashScale: number; // 0.75..1.45
   fixedSticks: boolean;
@@ -395,6 +396,7 @@ export const DEFAULT_MOBILE_CONTROL_SETTINGS: MobileControlSettings = {
   movePos: { x: 0.16, y: 0.72 },
   aimPos: { x: 0.76, y: 0.72 },
   dashPos: { x: 0.91, y: 0.82 },
+  abilityPos: { x: 0.91, y: 0.58 },
   stickScale: 1,
   dashScale: 1,
   fixedSticks: false,
@@ -498,6 +500,7 @@ export const DEFAULT_GAMEPLAY_SETTINGS: GameplaySettings = {
     movePos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.movePos },
     aimPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.aimPos },
     dashPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.dashPos },
+    abilityPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.abilityPos },
     stickScale: DEFAULT_MOBILE_CONTROL_SETTINGS.stickScale,
     dashScale: DEFAULT_MOBILE_CONTROL_SETTINGS.dashScale,
     fixedSticks: DEFAULT_MOBILE_CONTROL_SETTINGS.fixedSticks,
