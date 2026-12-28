@@ -10,7 +10,7 @@ createRoot(document.getElementById('root')!).render(
 );
 
 // Offline/PWA: só no site publicado (não no desenvolvimento, não em iframe de preview e não dentro do APK).
-if (import.meta.env.PROD && 'serviceWorker' in navigator && window.self === window.top) {
+if (import.meta.env.PROD && 'serviceWorker' in navigator && window.self === window.top && !navigator.userAgent.includes('Electron')) {
   const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
   let isNative = false;
   try {
