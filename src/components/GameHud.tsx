@@ -519,7 +519,7 @@ interface AbilityButtonHudProps {
   readyRatio: number;
   active: boolean;
   kind: AbilityKind;
-  dashPos: TouchPoint;
+  abilityPos: TouchPoint;
   dashScale: number;
   opacity: number;
   onPress: () => void;
@@ -529,7 +529,7 @@ export const AbilityButtonHud = memo(function AbilityButtonHud({
   readyRatio,
   active,
   kind,
-  dashPos,
+  abilityPos,
   dashScale,
   opacity,
   onPress,
@@ -537,13 +537,10 @@ export const AbilityButtonHud = memo(function AbilityButtonHud({
   const { t } = useI18n();
   const ready = readyRatio >= 0.99;
   const offset = DASH_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, readyRatio)));
-  // Fica logo acima do botão de impulso, sem depender de mais uma posição configurável.
-  const top = Math.max(0.12, dashPos.y - 0.24);
-
   return (
     <div
       className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2"
-      style={{ left: `${dashPos.x * 100}%`, top: `${top * 100}%`, opacity }}
+      style={{ left: `${abilityPos.x * 100}%`, top: `${abilityPos.y * 100}%`, opacity }}
     >
       <button
         type="button"
@@ -597,6 +594,7 @@ interface MobileControlsHudProps {
   abilityActive: boolean;
   abilityKind: AbilityKind;
   dashPos: TouchPoint;
+  abilityPos: TouchPoint;
   dashScale: number;
   opacity: number;
   onDashPress: () => void;
@@ -612,6 +610,7 @@ export const MobileControlsHud = memo(function MobileControlsHud({
   abilityActive,
   abilityKind,
   dashPos,
+  abilityPos,
   dashScale,
   opacity,
   onDashPress,
@@ -638,7 +637,7 @@ export const MobileControlsHud = memo(function MobileControlsHud({
         readyRatio={abilityReadyRatio}
         active={abilityActive}
         kind={abilityKind}
-        dashPos={dashPos}
+        abilityPos={abilityPos}
         dashScale={dashScale}
         opacity={opacity}
         onPress={onAbilityPress}

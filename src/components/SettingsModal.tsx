@@ -14,6 +14,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  Sparkles,
   Zap,
 } from 'lucide-react';
 import { AudioSettings } from '../game/audio';
@@ -46,7 +47,7 @@ import { handleTabListKeyDown, useFocusTrap } from '../hooks/useFocusTrap';
 import { TranslationKey, useI18n } from '../i18n';
 
 type SettingsTab = 'general' | 'mobile' | 'keyboard' | 'stats';
-type DraggableControlKey = 'movePos' | 'aimPos' | 'dashPos';
+type DraggableControlKey = 'movePos' | 'aimPos' | 'dashPos' | 'abilityPos';
 type BindingSlotKey = keyof KeyBindingSlot;
 
 type GameplayPatch = Partial<
@@ -326,6 +327,7 @@ function cloneDefaultMobile(): MobileControlSettings {
     movePos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.movePos },
     aimPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.aimPos },
     dashPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.dashPos },
+    abilityPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.abilityPos },
     stickScale: DEFAULT_MOBILE_CONTROL_SETTINGS.stickScale,
     dashScale: DEFAULT_MOBILE_CONTROL_SETTINGS.dashScale,
     fixedSticks: DEFAULT_MOBILE_CONTROL_SETTINGS.fixedSticks,
@@ -1327,6 +1329,32 @@ export function SettingsModal({
                 <Zap className="h-3.5 w-3.5" aria-hidden="true" />
                 <span className="pointer-events-none absolute -bottom-4 whitespace-nowrap rounded bg-[#0B1320]/90 px-1 text-[9px] font-semibold tracking-wide text-[#3EC1B0]">
                   {t('mobile.dashLabel')}
+                </span>
+              </div>
+
+              {/* Draggable Marker: Habilidade */}
+              <div
+                role="button"
+                tabIndex={0}
+                aria-label={t('mobile.abilityAria')}
+                onPointerDown={(e) => handleMarkerPointerDown('abilityPos', e)}
+                onPointerMove={(e) => handleMarkerPointerMove('abilityPos', e)}
+                onPointerUp={handleMarkerPointerUp}
+                onPointerCancel={handleMarkerPointerUp}
+                style={{
+                  left: `${mobileControls.abilityPos.x * 100}%`,
+                  top: `${mobileControls.abilityPos.y * 100}%`,
+                  width: `${dashDiameterPx}px`,
+                  height: `${dashDiameterPx}px`,
+                  opacity: Math.max(0.45, mobileControls.opacity),
+                }}
+                className={`absolute -translate-x-1/2 -translate-y-1/2 flex items-center justify-center rounded-full border-2 border-[#E888FF] bg-[#241335]/90 text-[#E888FF] shadow-md touch-none select-none cursor-grab active:cursor-grabbing ${
+                  draggingMarker === 'abilityPos' ? 'ring-2 ring-[#F4EFE6]/60 scale-105' : ''
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="pointer-events-none absolute -bottom-4 whitespace-nowrap rounded bg-[#0B1320]/90 px-1 text-[9px] font-semibold tracking-wide text-[#E888FF]">
+                  {t('mobile.abilityLabel')}
                 </span>
               </div>
             </div>

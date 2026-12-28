@@ -205,6 +205,7 @@ function cloneDefaultGameplaySettings(): GameplaySettings {
       movePos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.movePos },
       aimPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.aimPos },
       dashPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.dashPos },
+      abilityPos: { ...DEFAULT_MOBILE_CONTROL_SETTINGS.abilityPos },
       stickScale: DEFAULT_MOBILE_CONTROL_SETTINGS.stickScale,
       dashScale: DEFAULT_MOBILE_CONTROL_SETTINGS.dashScale,
       fixedSticks: DEFAULT_MOBILE_CONTROL_SETTINGS.fixedSticks,
@@ -280,6 +281,7 @@ function loadGameplaySettings(): GameplaySettings {
         movePos: sanitizeTouchPoint(rawMobile?.movePos, defaults.mobileControls.movePos),
         aimPos: sanitizeTouchPoint(rawMobile?.aimPos, defaults.mobileControls.aimPos),
         dashPos: sanitizeTouchPoint(rawMobile?.dashPos, defaults.mobileControls.dashPos),
+        abilityPos: sanitizeTouchPoint(rawMobile?.abilityPos, defaults.mobileControls.abilityPos),
         stickScale: clampRange(
           rawMobile?.stickScale,
           0.65,
@@ -1922,6 +1924,7 @@ export default function App() {
                 abilityActive={hud.abilityActive}
                 abilityKind={hud.abilityKind}
                 dashPos={mobileControls.dashPos}
+                abilityPos={mobileControls.abilityPos}
                 dashScale={mobileControls.dashScale}
                 opacity={mobileControls.opacity}
                 onDashPress={handleDashPress}
