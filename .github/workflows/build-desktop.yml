@@ -1,0 +1,84 @@
+name: Gerar versão para computador
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master, principal ]
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'desktop/**'
+      - 'package.json'
+      - 'vite.config.ts'
+      - 'index.html'
+      - '.github/workflows/build-desktop.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: dist:win
+            file: Solaris-Windows.exe
+          - os: ubuntu-latest
+            script: dist:linux
+            file: Solaris-Linux.AppImage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Instalar dependências do jogo
+        run: npm install --legacy-peer-deps
+
+      - name: Gerar build Web
+        run: npm run build
+
+      - name: Copiar o jogo para a pasta desktop
+        shell: bash
+        run: |
+          rm -rf desktop/app
+          cp -r dist desktop/app
+
+      - name: Instalar Electron
+        working-directory: desktop
+        run: npm install
+
+      - name: Empacotar
+        working-directory: desktop
+        run: npm run ${{ matrix.script }}
+
+      - name: Guardar o arquivo
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: desktop/release/${{ matrix.file }}
+
+  publicar:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: arquivos
+          merge-multiple: true
+
+      - name: Publicar na Release "desktop-latest"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la arquivos
+          if ! gh release view desktop-latest >/dev/null 2>&1; then
+            gh release create desktop-latest --title "Solaris para computador (mais recente)" \
+              --notes "Windows: baixe Solaris-Windows.exe e abra (não precisa instalar). Linux: Solaris-Linux.AppImage (chmod +x e execute). F11 = tela cheia." --target "${{ github.sha }}"
+          fi
+          gh release upload desktop-latest arquivos/* --clobber

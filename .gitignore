@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# desktop
+desktop/app/
+desktop/release/
+desktop/node_modules/
+desktop/package-lock.json

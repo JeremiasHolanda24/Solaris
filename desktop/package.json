@@ -1,0 +1,25 @@
+{
+  "name": "solaris-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Solaris - versão para computador",
+  "author": "JeremiasHolanda24",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win portable --x64 --publish never",
+    "dist:linux": "electron-builder --linux AppImage --x64 --publish never"
+  },
+  "build": {
+    "appId": "com.solaris.jogo.desktop",
+    "productName": "Solaris",
+    "directories": { "output": "release" },
+    "files": ["main.js", "app/**/*"],
+    "win": { "target": "portable", "artifactName": "Solaris-Windows.${ext}" },
+    "linux": { "target": "AppImage", "category": "Game", "artifactName": "Solaris-Linux.${ext}" }
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  }
+}
