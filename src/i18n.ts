@@ -71,7 +71,7 @@ const pt = {
   'ability.BARRIER.desc': 'Por 2,5 s fica invulnerável e apaga tiros que chegam perto. Recarga 22 s.',
   'ability.PRISM_NOVA.name': 'Nova Prismática',
   'ability.PRISM_NOVA.desc': 'Dispara 20 raios perfurantes em todas as direções. Recarga 16 s.',
-  'hangar.ability': 'Habilidade (tecla E)',
+  'hangar.ability': 'Habilidade',
   'hud.touchGuide': '{moveSide} mover · {aimSide} mirar',
 
   // Pause & Lore Modal
@@ -349,6 +349,7 @@ const pt = {
   'kb.action.moveRight': 'Mover Direita',
   'kb.action.shoot': 'Atirar',
   'kb.action.dash': 'Impulso (Esquiva)',
+  'kb.action.ability': 'Habilidade da nave',
   'kb.action.pause': 'Pausar',
   'kb.action.mute': 'Silenciar Som',
 
@@ -706,7 +707,7 @@ const en: Record<TranslationKey, string> = {
   'ability.BARRIER.desc': 'Invulnerable for 2.5 s and erases shots that get close. 22 s cooldown.',
   'ability.PRISM_NOVA.name': 'Prism Nova',
   'ability.PRISM_NOVA.desc': 'Fires 20 piercing beams in every direction. 16 s cooldown.',
-  'hangar.ability': 'Ability (E key)',
+  'hangar.ability': 'Ability',
   'hud.touchGuide': '{moveSide} move · {aimSide} aim',
 
   // Pause & Lore Modal
@@ -983,6 +984,7 @@ const en: Record<TranslationKey, string> = {
   'kb.action.moveRight': 'Move Right',
   'kb.action.shoot': 'Fire',
   'kb.action.dash': 'Dash (Evade)',
+  'kb.action.ability': 'Ship ability',
   'kb.action.pause': 'Pause',
   'kb.action.mute': 'Mute Audio',
 
