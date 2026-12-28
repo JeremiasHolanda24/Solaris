@@ -301,6 +301,7 @@ const KEYBOARD_ACTION_KEYS: Array<{ action: KeyboardAction; labelKey: Translatio
   { action: 'moveRight', labelKey: 'kb.action.moveRight' },
   { action: 'shoot', labelKey: 'kb.action.shoot' },
   { action: 'dash', labelKey: 'kb.action.dash' },
+  { action: 'ability', labelKey: 'kb.action.ability' },
   { action: 'pause', labelKey: 'kb.action.pause' },
   { action: 'mute', labelKey: 'kb.action.mute' },
 ];
@@ -343,6 +344,7 @@ function cloneDefaultKeyboard(): KeyboardControlSettings {
     moveRight: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.moveRight },
     shoot: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.shoot },
     dash: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.dash },
+    ability: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.ability },
     pause: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.pause },
     mute: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.mute },
   };

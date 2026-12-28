@@ -415,6 +415,7 @@ export type KeyboardAction =
   | 'moveRight'
   | 'shoot'
   | 'dash'
+  | 'ability'
   | 'pause'
   | 'mute';
 
@@ -425,6 +426,7 @@ export interface KeyboardControlSettings {
   moveRight: KeyBindingSlot;
   shoot: KeyBindingSlot;
   dash: KeyBindingSlot;
+  ability: KeyBindingSlot;
   pause: KeyBindingSlot;
   mute: KeyBindingSlot;
 }
@@ -436,6 +438,7 @@ export const DEFAULT_KEYBOARD_CONTROL_SETTINGS: KeyboardControlSettings = {
   moveRight: { primary: 'KeyD', secondary: 'ArrowRight' },
   shoot: { primary: 'Space', secondary: 'Mouse0' },
   dash: { primary: 'ShiftLeft', secondary: 'Mouse2' },
+  ability: { primary: 'KeyE', secondary: '' },
   pause: { primary: 'KeyP', secondary: 'Escape' },
   mute: { primary: 'KeyM', secondary: '' },
 };
@@ -513,6 +516,7 @@ export const DEFAULT_GAMEPLAY_SETTINGS: GameplaySettings = {
     moveRight: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.moveRight },
     shoot: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.shoot },
     dash: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.dash },
+    ability: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.ability },
     pause: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.pause },
     mute: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.mute },
   },

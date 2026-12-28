@@ -255,7 +255,6 @@ import {
 } from './sceneryCache';
 import {
   ABILITY_BY_SHIP,
-  ABILITY_KEY,
   BARRIER_CAST_CLEAR_RADIUS,
   BARRIER_CLEAR_RADIUS,
   FRENZY_FIRE_MULT,
@@ -979,6 +978,7 @@ export class SolarisEngine {
     moveRight: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.moveRight },
     shoot: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.shoot },
     dash: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.dash },
+    ability: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.ability },
     pause: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.pause },
     mute: { ...DEFAULT_KEYBOARD_CONTROL_SETTINGS.mute },
   };
@@ -5350,6 +5350,7 @@ export class SolarisEngine {
         moveRight: { ...settings.keyboardControls.moveRight },
         shoot: { ...settings.keyboardControls.shoot },
         dash: { ...settings.keyboardControls.dash },
+        ability: { ...settings.keyboardControls.ability },
         pause: { ...settings.keyboardControls.pause },
         mute: { ...settings.keyboardControls.mute },
       };
@@ -5728,7 +5729,7 @@ export class SolarisEngine {
       if (!wasHeld && this.matchesSlot(code, this.keyboardControls.dash)) {
         this.player.dashBufferTimer = 0.14;
       }
-      if (!wasHeld && code === ABILITY_KEY) {
+      if (!wasHeld && this.matchesSlot(code, this.keyboardControls.ability)) {
         this.triggerAbility();
       }
     }
@@ -5772,6 +5773,9 @@ export class SolarisEngine {
 
     if (!wasHeld && this.matchesSlot(mouseCode, this.keyboardControls.dash)) {
       this.player.dashBufferTimer = 0.14;
+    }
+    if (!wasHeld && this.matchesSlot(mouseCode, this.keyboardControls.ability)) {
+      this.triggerAbility();
     }
   };
 
