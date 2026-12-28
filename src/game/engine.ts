@@ -34,6 +34,17 @@ import {
 } from './benchmark';
 import type { CutsceneController, CutsceneHost } from './cutscene';
 import { BOSS_TAGLINES } from '../data/lore';
+import {
+  BLOOD_CONTRACT_SCORE_MULT,
+  GLASS_CANNON_DAMAGE_MULT,
+  OVERCLOCK_DASH_COOLDOWN_MULT,
+  OVERCLOCK_FIRE_RATE_MULT,
+  RISK_IDS,
+  RISK_MAX_ACTIVE,
+  RISK_MIN_WAVE,
+  isRiskId,
+  type RiskId,
+} from './risks';
 import { PALETTE, getAlphaRgba } from './palette';
 import {
   SaveSummary,
@@ -234,6 +245,14 @@ import {
   type BiomeJumpTransform,
 } from './biomeJump';
 import {
+  buildNebulaCache,
+  buildSceneryBodyCache,
+  type CombatNebula,
+  type NebulaCache,
+  type SceneryBody,
+  type SceneryBodyCache,
+} from './sceneryCache';
+import {
   ABILITY_BY_SHIP,
   ABILITY_KEY,
   BARRIER_CAST_CLEAR_RADIUS,
@@ -411,6 +430,7 @@ export class SolarisEngine {
   private gameMode: GameMode = 'standard';
   private activeModifiers: ModifierId[] = [];
   private scoreMultiplier = 1;
+  private riskScoreMult = 1;
   private goldenShowerTimer = 0;
 
   private rafId: number | null = null;
@@ -633,6 +653,9 @@ export class SolarisEngine {
   private pendingBossClear = false;
   private defeatedBossKinds = new Set<BossKind>();
   private offeredExclusiveCards = new Set<UpgradeId>();
+  // Cartas de risco: contrato oferecido na tela atual e contratos ativos na partida
+  private riskOffer: RiskId | null = null;
+  private risks: readonly RiskId[] = [];
   private upgrades: Record<string, number> = {};
   private upgradesVersion = 0;
   private upgradeTier: UpgradeTier | null = null;
@@ -951,24 +974,7 @@ export class SolarisEngine {
   private effectiveQuality: EffectiveQuality = 'medium';
 
   // Randomized per-match Combat Zone Scenery (guaranteed dispersed & non-overlapping)
-  private combatNebula: {
-    normX: number;
-    normY: number;
-    scale: number;
-    rotation: number;
-    coreRgb: string;
-    midRgb: string;
-    accentRgb: string;
-    lobes: Array<{
-      dx: number;
-      dy: number;
-      rx: number;
-      ry: number;
-      rot: number;
-      colorIdx: 0 | 1 | 2;
-      alpha: number;
-    }>;
-  } = {
+  private combatNebula: CombatNebula = {
     normX: 0.25,
     normY: 0.3,
     scale: 0.44,
@@ -982,103 +988,11 @@ export class SolarisEngine {
   private bgCacheCanvas: HTMLCanvasElement | null = null;
   private bgCacheW = 0;
   private bgCacheH = 0;
-  private nebulaCache: {
-    canvas: HTMLCanvasElement;
-    offsetX: number;
-    offsetY: number;
-    width: number;
-    height: number;
-    maxDim: number;
-    quality: EffectiveQuality;
-  } | null = null;
+  private nebulaCache: NebulaCache | null = null;
 
-  private sceneryBodies: Array<
-    | {
-        kind: 'planet';
-        normX: number;
-        normY: number;
-        scale: number;
-        clearance: number;
-        lightAngle: number;
-        litHex: string;
-        midHex: string;
-        darkHex: string;
-        rimRgb: string;
-        bandRgb: string;
-        hasRings: boolean;
-        ringTilt: number;
-      }
-    | {
-        kind: 'moon';
-        normX: number;
-        normY: number;
-        scale: number;
-        clearance: number;
-        lightAngle: number;
-        litHex: string;
-        midHex: string;
-        darkHex: string;
-        rimRgb: string;
-        craters: Array<{ dx: number; dy: number; r: number }>;
-      }
-    | {
-        kind: 'star_body';
-        normX: number;
-        normY: number;
-        scale: number;
-        clearance: number;
-        coreHex: string;
-        coronaRgb: string;
-        rayAngle: number;
-        pulseOffset: number;
-      }
-    | {
-        kind: 'black_hole';
-        normX: number;
-        normY: number;
-        scale: number;
-        clearance: number;
-        diskTilt: number;
-        accretionRgb: string;
-        secondaryRgb: string;
-        hotRgb: string;
-        spinDir: 1 | -1;
-        flareSide: 1 | -1;
-        debris: Array<{
-          angleOffset: number;
-          orbitMul: number;
-          speed: number;
-          sizeMul: number;
-          rotOffset: number;
-          rotSpeed: number;
-          pts: Array<{ a: number; r: number }>;
-        }>;
-      }
-  > = [];
+  private sceneryBodies: SceneryBody[] = [];
 
-  private sceneryBodyCaches: Array<
-    | {
-        kind: 'simple';
-        br: number;
-        quality: EffectiveQuality;
-        dpr: number;
-        canvas: HTMLCanvasElement;
-        halfSize: number;
-      }
-    | {
-        kind: 'black_hole';
-        br: number;
-        quality: EffectiveQuality;
-        dpr: number;
-        halfSize: number;
-        backCanvas: HTMLCanvasElement;
-        frontCanvas: HTMLCanvasElement;
-        streakCanvas: HTMLCanvasElement | null;
-        streakHalfW: number;
-        streakHalfH: number;
-      }
-    | null
-  > = [];
+  private sceneryBodyCaches: Array<SceneryBodyCache | null> = [];
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -3494,6 +3408,9 @@ export class SolarisEngine {
     this.pendingBossClear = false;
     this.defeatedBossKinds.clear();
     this.offeredExclusiveCards.clear();
+    this.risks = [];
+    this.riskOffer = null;
+    this.refreshRiskScoreMult();
     this.dashTrailSpawnAccum = 0;
     for (let i = 0; i < DASH_TRAIL_POOL_SIZE; i++) {
       this.dashTrailPool[i].active = false;
@@ -4439,6 +4356,7 @@ export class SolarisEngine {
       skinId: this.getActiveSkinId(),
       defeatedBossKinds: Array.from(this.defeatedBossKinds),
       offeredExclusiveCards: Array.from(this.offeredExclusiveCards),
+      risks: [...this.risks],
     };
 
     if (this.state === 'UPGRADE' && this.upgradeTier !== null && this.upgradeChoices.length > 0) {
@@ -4529,6 +4447,9 @@ export class SolarisEngine {
         this.defeatedBossKinds.add(data.defeatedBossKinds[i] as BossKind);
       }
     }
+    this.risks = Array.isArray(data.risks) ? data.risks.filter(isRiskId).slice(0, RISK_MAX_ACTIVE) : [];
+    this.riskOffer = null;
+    this.refreshRiskScoreMult();
     this.offeredExclusiveCards.clear();
     if (data.offeredExclusiveCards) {
       for (let i = 0; i < data.offeredExclusiveCards.length; i++) {
@@ -4825,8 +4746,15 @@ export class SolarisEngine {
         break;
     }
 
+    this.resumeAfterUpgradeScreen();
+  }
+
+  /** Fecha a tela de upgrade e começa a próxima onda. */
+  private resumeAfterUpgradeScreen(): void {
+    const p = this.player;
     this.upgradeChoices = [];
     this.upgradeTier = null;
+    this.riskOffer = null;
     this.state = 'PLAYING';
     const now = performance.now();
     this.lastTime = now;
@@ -4836,6 +4764,43 @@ export class SolarisEngine {
     const nextWave = this.gameMode === 'bossRush' ? this.wave + 5 : this.wave + 1;
     this.prepareWave(nextWave);
     this.emitHud();
+  }
+
+  private hasRisk(id: RiskId): boolean {
+    return this.risks.length > 0 && this.risks.includes(id);
+  }
+
+  private refreshRiskScoreMult(): void {
+    this.riskScoreMult = this.hasRisk('BLOOD_CONTRACT') ? BLOOD_CONTRACT_SCORE_MULT : 1;
+  }
+
+  /** Sorteia um contrato de risco para a tela de upgrade (ou nenhum). Usa só o sorteio de jogabilidade. */
+  private rollRiskOffer(): RiskId | null {
+    if (this.wave < RISK_MIN_WAVE || this.risks.length >= RISK_MAX_ACTIVE) return null;
+    const pool = RISK_IDS.filter((id) => !this.risks.includes(id));
+    if (pool.length === 0) return null;
+    const pick = pool[Math.floor(this.grand() * pool.length)];
+    return this.grand() < 0.6 ? pick : null;
+  }
+
+  /** Aceita o contrato de risco oferecido (no lugar de uma carta normal). */
+  public selectRisk(): void {
+    if (this.state !== 'UPGRADE' || this.riskOffer === null) return;
+    const id = this.riskOffer;
+    const p = this.player;
+    this.risks = [...this.risks, id];
+    this.refreshRiskScoreMult();
+    if (id === 'GLASS_CANNON') {
+      p.maxHp = Math.max(1, p.maxHp - 1);
+      p.hp = Math.min(p.hp, p.maxHp);
+    } else if (id === 'OVERCLOCK') {
+      p.dashMaxCooldown = this.computeDashMaxCooldown();
+    }
+    this.upgradeNoRareStreak += 1;
+    this.upgradeUsedRerollThisScreen = false;
+    this.audio.playUiClick('primary');
+    this.vibrate(18);
+    this.resumeAfterUpgradeScreen();
   }
 
   public debugJumpToWave(waveNum: number): void {
@@ -4971,6 +4936,7 @@ export class SolarisEngine {
     this.upgradeChoices = choices;
     this.upgradeUsedRerollThisScreen = false;
     this.upgradeRerollSeq += 1;
+    this.riskOffer = this.rollRiskOffer();
     this.state = 'UPGRADE';
     this.audio.setMusicUpgradeLow(true);
     const upcomingWave = this.gameMode === 'bossRush' ? this.wave + 5 : this.wave + 1;
@@ -5490,98 +5456,13 @@ export class SolarisEngine {
 
   private rebuildNebulaCache(w: number, h: number): void {
     this.profFrameMarkers |= MARKER_NEBULA_CACHE;
-    if (w <= 0 || h <= 0 || this.effectiveQuality === 'low' || this.combatNebula.lobes.length === 0) {
-      this.nebulaCache = null;
-      return;
-    }
-    const maxDim = Math.max(w, h);
-    const neb = this.combatNebula;
-    const nebBaseR = maxDim * neb.scale;
-    const lobeStep = this.effectiveQuality === 'medium' ? 2 : 1;
-
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-
-    for (let i = 0; i < neb.lobes.length; i += lobeStep) {
-      const lobe = neb.lobes[i];
-      const lx = lobe.dx * nebBaseR;
-      const ly = lobe.dy * nebBaseR;
-      const lrX = lobe.rx * nebBaseR;
-      const lrY = lobe.ry * nebBaseR;
-      const cosR = Math.cos(lobe.rot);
-      const sinR = Math.sin(lobe.rot);
-      const halfW = Math.hypot(lrX * cosR, lrY * sinR);
-      const halfH = Math.hypot(lrX * sinR, lrY * cosR);
-      if (lx - halfW < minX) minX = lx - halfW;
-      if (lx + halfW > maxX) maxX = lx + halfW;
-      if (ly - halfH < minY) minY = ly - halfH;
-      if (ly + halfH > maxY) maxY = ly + halfH;
-    }
-
-    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
-      this.nebulaCache = null;
-      return;
-    }
-
-    const pad = 2;
-    minX = Math.floor(minX - pad);
-    minY = Math.floor(minY - pad);
-    maxX = Math.ceil(maxX + pad);
-    maxY = Math.ceil(maxY + pad);
-
-    const boxW = Math.max(4, maxX - minX);
-    const boxH = Math.max(4, maxY - minY);
-    const cacheW = Math.max(2, Math.ceil(boxW * 0.5));
-    const cacheH = Math.max(2, Math.ceil(boxH * 0.5));
-
-    const canvas = this.nebulaCache?.canvas ?? document.createElement('canvas');
-    canvas.width = cacheW;
-    canvas.height = cacheH;
-    const nctx = canvas.getContext('2d');
-    if (nctx) {
-      nctx.clearRect(0, 0, cacheW, cacheH);
-      nctx.save();
-      nctx.scale(cacheW / boxW, cacheH / boxH);
-      nctx.translate(-minX, -minY);
-      nctx.globalCompositeOperation = 'screen';
-
-      for (let i = 0; i < neb.lobes.length; i += lobeStep) {
-        const lobe = neb.lobes[i];
-        const rgb =
-          lobe.colorIdx === 0 ? neb.coreRgb : lobe.colorIdx === 1 ? neb.midRgb : neb.accentRgb;
-        const lx = lobe.dx * nebBaseR;
-        const ly = lobe.dy * nebBaseR;
-        const lrX = lobe.rx * nebBaseR;
-        const lrY = lobe.ry * nebBaseR;
-
-        nctx.save();
-        nctx.translate(lx, ly);
-        nctx.rotate(lobe.rot);
-        nctx.scale(1, lrY / lrX);
-        const nGrad = nctx.createRadialGradient(0, 0, lrX * 0.04, 0, 0, lrX);
-        nGrad.addColorStop(0, `rgba(${rgb}, ${Math.min(1, lobe.alpha * 1.28).toFixed(3)})`);
-        nGrad.addColorStop(0.42, `rgba(${rgb}, ${Math.min(1, lobe.alpha * 0.68).toFixed(3)})`);
-        nGrad.addColorStop(1, `rgba(${rgb}, 0)`);
-        nctx.fillStyle = nGrad;
-        nctx.beginPath();
-        nctx.arc(0, 0, lrX, 0, Math.PI * 2);
-        nctx.fill();
-        nctx.restore();
-      }
-      nctx.restore();
-    }
-
-    this.nebulaCache = {
-      canvas,
-      offsetX: minX,
-      offsetY: minY,
-      width: boxW,
-      height: boxH,
-      maxDim,
-      quality: this.effectiveQuality,
-    };
+    this.nebulaCache = buildNebulaCache(
+      this.combatNebula,
+      w,
+      h,
+      this.effectiveQuality,
+      this.nebulaCache?.canvas ?? null
+    );
   }
 
   private getGlowSprite(color: string, radius: number): HTMLCanvasElement {
@@ -5700,477 +5581,14 @@ export class SolarisEngine {
     return sprites;
   }
 
-  private ensureSceneryBodyCache(
-    index: number,
-    body: (typeof this.sceneryBodies)[number],
-    br: number
-  ) {
+  private ensureSceneryBodyCache(index: number, body: SceneryBody, br: number): SceneryBodyCache {
     const resScale = Math.min(2, Math.max(1, this.dpr));
-    const quality = this.effectiveQuality;
     const existing = this.sceneryBodyCaches[index];
-    if (
-      existing &&
-      Math.abs(existing.br - br) < 0.25 &&
-      existing.dpr === resScale
-    ) {
+    if (existing && Math.abs(existing.br - br) < 0.25 && existing.dpr === resScale) {
       return existing;
     }
     this.profFrameMarkers |= MARKER_SCENERY_CACHE;
-
-    if (body.kind === 'star_body') {
-      const coronaR = br * 2.35;
-      const halfSize = Math.ceil(coronaR) + 2;
-      const size = halfSize * 2;
-      const canvas =
-        existing && existing.kind === 'simple' ? existing.canvas : document.createElement('canvas');
-      canvas.width = Math.ceil(size * resScale);
-      canvas.height = Math.ceil(size * resScale);
-      const sctx = canvas.getContext('2d');
-      if (sctx) {
-        sctx.clearRect(0, 0, canvas.width, canvas.height);
-        sctx.save();
-        sctx.scale(resScale, resScale);
-        sctx.translate(halfSize, halfSize);
-
-        const halo = sctx.createRadialGradient(0, 0, br * 0.12, 0, 0, coronaR);
-        halo.addColorStop(0, body.coreHex);
-        halo.addColorStop(0.24, `rgba(${body.coronaRgb}, 0.72)`);
-        halo.addColorStop(0.55, `rgba(${body.coronaRgb}, 0.22)`);
-        halo.addColorStop(1, `rgba(${body.coronaRgb}, 0)`);
-        sctx.fillStyle = halo;
-        sctx.beginPath();
-        sctx.arc(0, 0, coronaR, 0, Math.PI * 2);
-        sctx.fill();
-
-        sctx.rotate(body.rayAngle);
-        sctx.fillStyle = `rgba(${body.coronaRgb}, 0.48)`;
-        for (let r = 0; r < 2; r++) {
-          sctx.rotate(Math.PI * 0.5);
-          sctx.beginPath();
-          sctx.ellipse(0, 0, coronaR * 0.92, Math.max(1.2, br * 0.09), 0, 0, Math.PI * 2);
-          sctx.fill();
-        }
-
-        sctx.fillStyle = body.coreHex;
-        sctx.beginPath();
-        sctx.arc(0, 0, br * 0.42, 0, Math.PI * 2);
-        sctx.fill();
-        sctx.restore();
-      }
-      const entry = { kind: 'simple' as const, br, quality, dpr: resScale, canvas, halfSize };
-      this.sceneryBodyCaches[index] = entry;
-      return entry;
-    }
-
-    if (body.kind === 'moon') {
-      const halfSize = Math.ceil(br) + 2;
-      const size = halfSize * 2;
-      const lx = Math.cos(body.lightAngle);
-      const ly = Math.sin(body.lightAngle);
-      const canvas =
-        existing && existing.kind === 'simple' ? existing.canvas : document.createElement('canvas');
-      canvas.width = Math.ceil(size * resScale);
-      canvas.height = Math.ceil(size * resScale);
-      const mctx = canvas.getContext('2d');
-      if (mctx) {
-        mctx.clearRect(0, 0, canvas.width, canvas.height);
-        mctx.save();
-        mctx.scale(resScale, resScale);
-        mctx.translate(halfSize, halfSize);
-        mctx.beginPath();
-        mctx.arc(0, 0, br, 0, Math.PI * 2);
-        mctx.clip();
-
-        const moonGrad = mctx.createRadialGradient(
-          lx * br * 0.42,
-          ly * br * 0.42,
-          br * 0.06,
-          -lx * br * 0.25,
-          -ly * br * 0.25,
-          br * 1.32
-        );
-        moonGrad.addColorStop(0, body.litHex);
-        moonGrad.addColorStop(0.5, body.midHex);
-        moonGrad.addColorStop(0.88, body.darkHex);
-        moonGrad.addColorStop(1, '#060A13');
-        mctx.fillStyle = moonGrad;
-        mctx.fillRect(-br - 1, -br - 1, br * 2 + 2, br * 2 + 2);
-
-        for (let c = 0; c < body.craters.length; c++) {
-          const cr = body.craters[c];
-          const cx0 = cr.dx * br;
-          const cy0 = cr.dy * br;
-          const cRad = cr.r * br;
-          mctx.fillStyle = 'rgba(7, 11, 20, 0.26)';
-          mctx.beginPath();
-          mctx.arc(cx0, cy0, cRad, 0, Math.PI * 2);
-          mctx.fill();
-          mctx.strokeStyle = `rgba(${body.rimRgb}, 0.22)`;
-          mctx.lineWidth = 0.8;
-          mctx.beginPath();
-          mctx.arc(cx0, cy0, cRad, body.lightAngle - 1.1, body.lightAngle + 1.1);
-          mctx.stroke();
-        }
-
-        const mNight = mctx.createRadialGradient(
-          lx * br * 0.55,
-          ly * br * 0.55,
-          br * 0.3,
-          0,
-          0,
-          br * 1.04
-        );
-        mNight.addColorStop(0, 'rgba(7, 11, 20, 0)');
-        mNight.addColorStop(0.76, 'rgba(7, 11, 20, 0.42)');
-        mNight.addColorStop(1, 'rgba(7, 11, 20, 0.84)');
-        mctx.fillStyle = mNight;
-        mctx.fillRect(-br - 1, -br - 1, br * 2 + 2, br * 2 + 2);
-        mctx.restore();
-      }
-      const entry = { kind: 'simple' as const, br, quality, dpr: resScale, canvas, halfSize };
-      this.sceneryBodyCaches[index] = entry;
-      return entry;
-    }
-
-    if (body.kind === 'planet') {
-      const plR = br;
-      const halfSize = Math.ceil(body.hasRings ? plR * 2.15 : plR * 1.52) + 2;
-      const size = halfSize * 2;
-      const lx = Math.cos(body.lightAngle);
-      const ly = Math.sin(body.lightAngle);
-      const canvas =
-        existing && existing.kind === 'simple' ? existing.canvas : document.createElement('canvas');
-      canvas.width = Math.ceil(size * resScale);
-      canvas.height = Math.ceil(size * resScale);
-      const pctx = canvas.getContext('2d');
-      if (pctx) {
-        pctx.clearRect(0, 0, canvas.width, canvas.height);
-        pctx.save();
-        pctx.scale(resScale, resScale);
-        pctx.translate(halfSize, halfSize);
-
-        const atmoHalo = pctx.createRadialGradient(
-          lx * plR * 0.28,
-          ly * plR * 0.28,
-          plR * 0.85,
-          0,
-          0,
-          plR * 1.48
-        );
-        atmoHalo.addColorStop(0, `rgba(${body.rimRgb}, 0.22)`);
-        atmoHalo.addColorStop(0.55, `rgba(${body.rimRgb}, 0.07)`);
-        atmoHalo.addColorStop(1, `rgba(${body.rimRgb}, 0)`);
-        pctx.fillStyle = atmoHalo;
-        pctx.beginPath();
-        pctx.arc(0, 0, plR * 1.48, 0, Math.PI * 2);
-        pctx.fill();
-
-        if (body.hasRings) {
-          pctx.save();
-          pctx.rotate(body.ringTilt);
-          pctx.strokeStyle = `rgba(${body.rimRgb}, 0.28)`;
-          pctx.lineWidth = Math.max(2.2, plR * 0.14);
-          pctx.beginPath();
-          pctx.ellipse(0, 0, plR * 2.05, plR * 0.46, 0, Math.PI, Math.PI * 2);
-          pctx.stroke();
-          pctx.strokeStyle = `rgba(${body.bandRgb}, 0.14)`;
-          pctx.lineWidth = Math.max(1.2, plR * 0.06);
-          pctx.beginPath();
-          pctx.ellipse(0, 0, plR * 1.72, plR * 0.38, 0, Math.PI, Math.PI * 2);
-          pctx.stroke();
-          pctx.restore();
-        }
-
-        pctx.save();
-        pctx.beginPath();
-        pctx.arc(0, 0, plR, 0, Math.PI * 2);
-        pctx.clip();
-
-        const sphereGrad = pctx.createRadialGradient(
-          lx * plR * 0.45,
-          ly * plR * 0.45,
-          plR * 0.08,
-          -lx * plR * 0.25,
-          -ly * plR * 0.25,
-          plR * 1.38
-        );
-        sphereGrad.addColorStop(0, body.litHex);
-        sphereGrad.addColorStop(0.46, body.midHex);
-        sphereGrad.addColorStop(0.86, body.darkHex);
-        sphereGrad.addColorStop(1, '#070B14');
-        pctx.fillStyle = sphereGrad;
-        pctx.fillRect(-plR - 2, -plR - 2, plR * 2 + 4, plR * 2 + 4);
-
-        pctx.save();
-        pctx.rotate(body.ringTilt * 0.65);
-        pctx.fillStyle = `rgba(${body.bandRgb}, 0.11)`;
-        pctx.fillRect(-plR * 1.1, -plR * 0.38, plR * 2.2, plR * 0.14);
-        pctx.fillStyle = `rgba(${body.bandRgb}, 0.07)`;
-        pctx.fillRect(-plR * 1.1, plR * 0.1, plR * 2.2, plR * 0.18);
-        pctx.restore();
-
-        const nightGrad = pctx.createRadialGradient(
-          lx * plR * 0.55,
-          ly * plR * 0.55,
-          plR * 0.35,
-          0,
-          0,
-          plR * 1.05
-        );
-        nightGrad.addColorStop(0, 'rgba(7, 11, 20, 0)');
-        nightGrad.addColorStop(0.75, 'rgba(7, 11, 20, 0.38)');
-        nightGrad.addColorStop(1, 'rgba(7, 11, 20, 0.82)');
-        pctx.fillStyle = nightGrad;
-        pctx.fillRect(-plR - 2, -plR - 2, plR * 2 + 4, plR * 2 + 4);
-
-        pctx.strokeStyle = `rgba(${body.rimRgb}, 0.45)`;
-        pctx.lineWidth = Math.max(1.2, plR * 0.04);
-        pctx.beginPath();
-        pctx.arc(0, 0, plR - 0.5, body.lightAngle - 1.15, body.lightAngle + 1.15);
-        pctx.stroke();
-        pctx.restore();
-
-        if (body.hasRings) {
-          pctx.save();
-          pctx.rotate(body.ringTilt);
-          pctx.strokeStyle = `rgba(${body.rimRgb}, 0.36)`;
-          pctx.lineWidth = Math.max(2.2, plR * 0.14);
-          pctx.beginPath();
-          pctx.ellipse(0, 0, plR * 2.05, plR * 0.46, 0, 0, Math.PI);
-          pctx.stroke();
-          pctx.strokeStyle = `rgba(${body.bandRgb}, 0.18)`;
-          pctx.lineWidth = Math.max(1.2, plR * 0.06);
-          pctx.beginPath();
-          pctx.ellipse(0, 0, plR * 1.72, plR * 0.38, 0, 0, Math.PI);
-          pctx.stroke();
-          pctx.restore();
-        }
-        pctx.restore();
-      }
-      const entry = { kind: 'simple' as const, br, quality, dpr: resScale, canvas, halfSize };
-      this.sceneryBodyCaches[index] = entry;
-      return entry;
-    }
-
-    // Black hole static caches (back halo+lensing+back disk, front event horizon+photon ring+front disk, streak)
-    const horizonR = br * 0.84;
-    const diskRx = br * 2.75;
-    const diskRy = br * 0.46;
-    const lensR = br * 2.95;
-    const halfSize = Math.ceil(Math.max(lensR, diskRx * 1.15)) + 2;
-    const size = halfSize * 2;
-
-    const backCanvas =
-      existing && existing.kind === 'black_hole'
-        ? existing.backCanvas
-        : document.createElement('canvas');
-    backCanvas.width = Math.ceil(size * resScale);
-    backCanvas.height = Math.ceil(size * resScale);
-    const bctx = backCanvas.getContext('2d');
-    if (bctx) {
-      bctx.clearRect(0, 0, backCanvas.width, backCanvas.height);
-      bctx.save();
-      bctx.scale(resScale, resScale);
-      bctx.translate(halfSize, halfSize);
-
-      if (quality !== 'low') {
-        const lensGrad = bctx.createRadialGradient(0, 0, horizonR * 0.85, 0, 0, lensR);
-        lensGrad.addColorStop(0, `rgba(${body.secondaryRgb}, 0.36)`);
-        lensGrad.addColorStop(0.32, `rgba(${body.accretionRgb}, 0.24)`);
-        lensGrad.addColorStop(0.66, `rgba(${body.secondaryRgb}, 0.07)`);
-        lensGrad.addColorStop(1, 'rgba(11, 19, 32, 0)');
-        bctx.fillStyle = lensGrad;
-        bctx.beginPath();
-        bctx.arc(0, 0, lensR, 0, Math.PI * 2);
-        bctx.fill();
-      }
-
-      bctx.rotate(body.diskTilt);
-      bctx.globalCompositeOperation = 'screen';
-
-      if (quality !== 'low') {
-        const lensingCount = quality === 'medium' ? 3 : 6;
-        for (let lIdx = 0; lIdx < lensingCount; lIdx++) {
-          const frac = lensingCount > 1 ? lIdx / (lensingCount - 1) : 0;
-          const archR = horizonR * (1.03 + frac * 0.48);
-          const stretchX = archR * (1.04 + frac * 0.16);
-          const alpha = (0.48 - frac * 0.34).toFixed(3);
-          bctx.strokeStyle =
-            lIdx < (quality === 'medium' ? 1 : 2)
-              ? `rgba(${body.hotRgb}, ${alpha})`
-              : `rgba(${body.accretionRgb}, ${alpha})`;
-          bctx.lineWidth = Math.max(0.85, br * (0.048 - frac * 0.025));
-
-          bctx.beginPath();
-          bctx.ellipse(0, -horizonR * 0.05, stretchX, archR * 1.06, 0, Math.PI * 1.02, Math.PI * 1.98);
-          bctx.stroke();
-
-          bctx.beginPath();
-          bctx.ellipse(0, horizonR * 0.05, stretchX * 0.96, archR * 0.94, 0, Math.PI * 0.04, Math.PI * 0.96);
-          bctx.stroke();
-        }
-      }
-
-      const backGlow = bctx.createRadialGradient(0, 0, horizonR * 0.95, 0, 0, diskRx);
-      backGlow.addColorStop(0, `rgba(${body.hotRgb}, 0.62)`);
-      backGlow.addColorStop(0.32, `rgba(${body.accretionRgb}, 0.45)`);
-      backGlow.addColorStop(0.7, `rgba(${body.secondaryRgb}, 0.18)`);
-      backGlow.addColorStop(1, `rgba(${body.secondaryRgb}, 0)`);
-      bctx.strokeStyle = backGlow;
-      bctx.lineWidth = Math.max(4, br * 0.32);
-      bctx.beginPath();
-      bctx.ellipse(0, 0, diskRx * 0.88, diskRy, 0, Math.PI, Math.PI * 2);
-      bctx.stroke();
-
-      bctx.restore();
-    }
-
-    const frontCanvas =
-      existing && existing.kind === 'black_hole'
-        ? existing.frontCanvas
-        : document.createElement('canvas');
-    frontCanvas.width = Math.ceil(size * resScale);
-    frontCanvas.height = Math.ceil(size * resScale);
-    const fctx = frontCanvas.getContext('2d');
-    if (fctx) {
-      fctx.clearRect(0, 0, frontCanvas.width, frontCanvas.height);
-      fctx.save();
-      fctx.scale(resScale, resScale);
-      fctx.translate(halfSize, halfSize);
-
-      // Event Horizon Sphere
-      fctx.save();
-      fctx.beginPath();
-      fctx.arc(0, 0, horizonR, 0, Math.PI * 2);
-      fctx.clip();
-
-      const voidGrad = fctx.createRadialGradient(
-        -body.flareSide * horizonR * 0.28,
-        horizonR * 0.2,
-        horizonR * 0.1,
-        0,
-        0,
-        horizonR * 1.05
-      );
-      voidGrad.addColorStop(0, '#0C1322');
-      voidGrad.addColorStop(0.55, '#03060E');
-      voidGrad.addColorStop(1, '#010205');
-      fctx.fillStyle = voidGrad;
-      fctx.fillRect(-horizonR - 2, -horizonR - 2, horizonR * 2 + 4, horizonR * 2 + 4);
-
-      fctx.strokeStyle = `rgba(${body.accretionRgb}, 0.09)`;
-      fctx.lineWidth = Math.max(1, br * 0.05);
-      fctx.beginPath();
-      fctx.arc(body.flareSide * horizonR * 0.16, -horizonR * 0.1, horizonR * 0.62, 0.4, 3.6);
-      fctx.stroke();
-      fctx.restore();
-
-      // Luminous photon ring
-      fctx.save();
-      fctx.globalCompositeOperation = 'screen';
-      const rimGrad = fctx.createLinearGradient(
-        -horizonR * body.flareSide,
-        horizonR * 0.5,
-        horizonR * body.flareSide,
-        -horizonR * 0.5
-      );
-      rimGrad.addColorStop(0, `rgba(${body.secondaryRgb}, 0.42)`);
-      rimGrad.addColorStop(0.52, `rgba(${body.accretionRgb}, 0.78)`);
-      rimGrad.addColorStop(1, `rgba(${body.hotRgb}, 0.96)`);
-      fctx.strokeStyle = rimGrad;
-      fctx.lineWidth = Math.max(1.5, br * 0.07);
-      fctx.beginPath();
-      fctx.arc(0, 0, horizonR + 0.6, 0, Math.PI * 2);
-      fctx.stroke();
-
-      fctx.strokeStyle = `rgba(${body.hotRgb}, 0.85)`;
-      fctx.lineWidth = Math.max(1, br * 0.04);
-      const crescentBase = body.flareSide > 0 ? -0.45 : Math.PI - 0.45;
-      fctx.beginPath();
-      fctx.arc(0, 0, horizonR + 1.2, crescentBase - 0.85, crescentBase + 0.85);
-      fctx.stroke();
-      fctx.restore();
-
-      // Front Accretion Disk static bands
-      fctx.save();
-      fctx.rotate(body.diskTilt);
-      fctx.globalCompositeOperation = 'screen';
-
-      const frontGrad = fctx.createRadialGradient(0, 0, horizonR * 0.8, 0, 0, diskRx);
-      frontGrad.addColorStop(0, `rgba(${body.hotRgb}, 0.86)`);
-      frontGrad.addColorStop(0.36, `rgba(${body.accretionRgb}, 0.68)`);
-      frontGrad.addColorStop(0.75, `rgba(${body.secondaryRgb}, 0.24)`);
-      frontGrad.addColorStop(1, `rgba(${body.secondaryRgb}, 0)`);
-      fctx.strokeStyle = frontGrad;
-      fctx.lineWidth = Math.max(3.6, br * 0.26);
-      fctx.beginPath();
-      fctx.ellipse(0, 0, diskRx * 0.9, diskRy, 0, 0.02, Math.PI - 0.02);
-      fctx.stroke();
-
-      fctx.strokeStyle = `rgba(${body.hotRgb}, 0.88)`;
-      fctx.lineWidth = Math.max(1.4, br * 0.085);
-      fctx.beginPath();
-      fctx.ellipse(0, 0, br * 1.85, diskRy * 0.62, 0, 0.08, Math.PI - 0.08);
-      fctx.stroke();
-
-      const wingGrad = fctx.createLinearGradient(-diskRx * 1.12, 0, diskRx * 1.12, 0);
-      wingGrad.addColorStop(0, 'rgba(0,0,0,0)');
-      wingGrad.addColorStop(0.24, `rgba(${body.accretionRgb}, 0.48)`);
-      wingGrad.addColorStop(0.5, `rgba(${body.hotRgb}, 0.72)`);
-      wingGrad.addColorStop(0.76, `rgba(${body.accretionRgb}, 0.48)`);
-      wingGrad.addColorStop(1, 'rgba(0,0,0,0)');
-      fctx.fillStyle = wingGrad;
-      fctx.beginPath();
-      fctx.ellipse(0, diskRy * 0.16, diskRx * 1.12, Math.max(1.2, br * 0.06), 0, 0, Math.PI * 2);
-      fctx.fill();
-      fctx.restore();
-
-      fctx.restore();
-    }
-
-    let streakCanvas: HTMLCanvasElement | null = null;
-    const streakHalfW = Math.ceil(br * 2.55) + 2;
-    const streakHalfH = Math.ceil(Math.max(1.2, br * 0.045)) + 2;
-    if (quality !== 'low') {
-      streakCanvas =
-        existing && existing.kind === 'black_hole' && existing.streakCanvas
-          ? existing.streakCanvas
-          : document.createElement('canvas');
-      streakCanvas.width = Math.ceil(streakHalfW * 2 * resScale);
-      streakCanvas.height = Math.ceil(streakHalfH * 2 * resScale);
-      const stctx = streakCanvas.getContext('2d');
-      if (stctx) {
-        stctx.clearRect(0, 0, streakCanvas.width, streakCanvas.height);
-        stctx.save();
-        stctx.scale(resScale, resScale);
-        stctx.translate(streakHalfW, streakHalfH);
-        const streakLen = br * 2.55;
-        const streakGrad = stctx.createLinearGradient(-streakLen, 0, streakLen, 0);
-        streakGrad.addColorStop(0, `rgba(${body.accretionRgb}, 0)`);
-        streakGrad.addColorStop(0.35, `rgba(${body.accretionRgb}, 0.45)`);
-        streakGrad.addColorStop(0.5, `rgba(${body.hotRgb}, 0.92)`);
-        streakGrad.addColorStop(0.65, `rgba(${body.accretionRgb}, 0.45)`);
-        streakGrad.addColorStop(1, `rgba(${body.accretionRgb}, 0)`);
-        stctx.fillStyle = streakGrad;
-        stctx.beginPath();
-        stctx.ellipse(0, 0, streakLen, Math.max(1.1, br * 0.042), 0, 0, Math.PI * 2);
-        stctx.fill();
-        stctx.restore();
-      }
-    }
-
-    const entry = {
-      kind: 'black_hole' as const,
-      br,
-      quality,
-      dpr: resScale,
-      halfSize,
-      backCanvas,
-      frontCanvas,
-      streakCanvas,
-      streakHalfW,
-      streakHalfH,
-    };
+    const entry = buildSceneryBodyCache(body, br, resScale, this.effectiveQuality, existing ?? null);
     this.sceneryBodyCaches[index] = entry;
     return entry;
   }
@@ -6234,6 +5652,8 @@ export class SolarisEngine {
         this.selectUpgradeByIndex(1);
       } else if (code === 'Digit3' || code === 'Numpad3') {
         this.selectUpgradeByIndex(2);
+      } else if (code === 'Digit4' || code === 'Numpad4') {
+        this.selectRisk();
       } else if (code === 'KeyR') {
         this.rerollUpgrades();
       }
@@ -7299,7 +6719,7 @@ export class SolarisEngine {
   }
 
   private addScore(points: number, x?: number, y?: number): void {
-    const gained = Math.round(points * this.combo * this.scoreMultiplier);
+    const gained = Math.round(points * this.combo * this.scoreMultiplier * this.riskScoreMult);
     this.applyScoreGain(gained, x, y);
   }
 
@@ -8113,7 +7533,9 @@ export class SolarisEngine {
     }
 
     if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
-    if (p.fireTimer > 0) p.fireTimer = Math.max(0, p.fireTimer - dt);
+    if (p.fireTimer > 0) {
+      p.fireTimer = Math.max(0, p.fireTimer - dt * (this.hasRisk('OVERCLOCK') ? OVERCLOCK_FIRE_RATE_MULT : 1));
+    }
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - dt);
     if (p.dashBufferTimer > 0) p.dashBufferTimer = Math.max(0, p.dashBufferTimer - dt);
     if (this.abilityCooldown > 0) this.abilityCooldown = Math.max(0, this.abilityCooldown - dt);
@@ -8434,7 +7856,9 @@ export class SolarisEngine {
       const muzzleY = p.y + Math.sin(p.angle) * 22;
       const bulletSpeed = (isOverdrive ? 820 : 740) * (sentinelLvl > 0 ? 1.12 : 1);
       const bulletDamage =
-        1 * (1 + 0.25 * this.getUpgradeLevel('damage') + 0.15 * prismLvl + 0.2 * hydraLvl);
+        1 *
+        (1 + 0.25 * this.getUpgradeLevel('damage') + 0.15 * prismLvl + 0.2 * hydraLvl) *
+        (this.hasRisk('GLASS_CANNON') ? GLASS_CANNON_DAMAGE_MULT : 1);
       const pierceCount =
         this.getUpgradeLevel('piercing') + prismLvl + shipDef.stats.pierceBonus;
       const multiLvl = this.getUpgradeLevel('multiShot');
@@ -8618,7 +8042,8 @@ export class SolarisEngine {
 
   private computeDashMaxCooldown(): number {
     const shipMult = SHIP_DEFS[this.getActiveShipId()].stats.dashCooldownMult;
-    const base = 1.3 * shipMult * Math.pow(0.85, this.getUpgradeLevel('dashCooldown'));
+    const riskMult = this.hasRisk('OVERCLOCK') ? OVERCLOCK_DASH_COOLDOWN_MULT : 1;
+    const base = 1.3 * shipMult * riskMult * Math.pow(0.85, this.getUpgradeLevel('dashCooldown'));
     return this.getUpgradeLevel('reaperCore') > 0 ? base * 0.75 : base;
   }
 
@@ -10161,7 +9586,7 @@ export class SolarisEngine {
       this.spawnSpark(ex, ey, Math.cos(a) * spd, Math.sin(a) * spd, 8.0, 15, 'overdrive');
     }
 
-    if (this.player.hp < this.player.maxHp) {
+    if (this.player.hp < this.player.maxHp && !this.hasRisk('BLOOD_CONTRACT')) {
       let activeRepairCores = 0;
       for (let i = 0; i < this.sparks.length; i++) {
         if (this.sparks[i].kind === 'repair') activeRepairCores++;
@@ -10460,7 +9885,7 @@ export class SolarisEngine {
     }
 
     if (overdriveScoreSum > 0) {
-      this.applyScoreGain(Math.round(overdriveScoreSum * this.scoreMultiplier), p.x, p.y);
+      this.applyScoreGain(Math.round(overdriveScoreSum * this.scoreMultiplier * this.riskScoreMult), p.x, p.y);
     }
 
     if (overdriveCollected > 0) {
@@ -10718,6 +10143,8 @@ export class SolarisEngine {
     const upgradeChoices = state === 'UPGRADE' ? this.upgradeChoices : EMPTY_UPGRADE_CHOICES;
     const upgradeRerolls = this.upgradeRerolls;
     const upgradeRerollSeq = this.upgradeRerollSeq;
+    const riskOffer = this.riskOffer;
+    const risks = this.risks;
     const upgradesVersion = this.upgradesVersion;
     const upgradesRef = upgradesVersion > 0 ? this.upgrades : EMPTY_UPGRADES;
     const countdown = state === 'COUNTDOWN' ? Math.max(0, Math.ceil(this.countdownTimer)) : 0;
@@ -10751,6 +10178,8 @@ export class SolarisEngine {
       prev.upgradeChoices !== upgradeChoices ||
       prev.upgradeRerolls !== upgradeRerolls ||
       prev.upgradeRerollSeq !== upgradeRerollSeq ||
+      prev.riskOffer !== riskOffer ||
+      prev.risks !== risks ||
       prev.upgradesVersion !== upgradesVersion ||
       prev.countdown !== countdown ||
       prev.shipId !== shipId ||
@@ -10831,6 +10260,8 @@ export class SolarisEngine {
       upgradeChoices,
       upgradeRerolls,
       upgradeRerollSeq,
+      riskOffer,
+      risks,
       upgrades: upgradesRef,
       upgradesVersion,
       countdown,

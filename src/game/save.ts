@@ -86,6 +86,7 @@ export interface SolarisSaveData {
   skinId?: SkinId;
   defeatedBossKinds?: string[];
   offeredExclusiveCards?: string[];
+  risks?: string[];
 }
 
 export interface SaveSummary {

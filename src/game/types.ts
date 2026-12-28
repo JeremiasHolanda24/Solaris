@@ -1,5 +1,6 @@
 import type { AbilityKind } from './abilities';
 import type { Lang } from '../i18n';
+import type { RiskId } from './risks';
 
 export type GameState =
   | 'TITLE_MENU'
@@ -251,6 +252,8 @@ export interface HudSnapshot {
   upgradeChoices: readonly UpgradeChoice[];
   upgradeRerolls: number;
   upgradeRerollSeq: number;
+  riskOffer: RiskId | null; // contrato de risco oferecido nesta tela de upgrade
+  risks: readonly RiskId[]; // contratos ativos na partida
   upgrades: Readonly<Record<string, number>>;
   upgradesVersion: number;
   shipId: ShipId;
