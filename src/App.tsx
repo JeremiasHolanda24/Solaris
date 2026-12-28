@@ -338,6 +338,9 @@ const INITIAL_HUD: HudSnapshot = {
   overdriveRatio: 0,
   overdriveActive: false,
   dashReadyRatio: 1,
+  abilityReadyRatio: 1,
+  abilityActive: false,
+  abilityKind: 'SOLAR_PULSE',
   kills: 0,
   maxCombo: 1,
   waveBanner: null,
@@ -379,6 +382,9 @@ function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
     a.overdriveRatio === b.overdriveRatio &&
     a.overdriveActive === b.overdriveActive &&
     a.dashReadyRatio === b.dashReadyRatio &&
+    a.abilityReadyRatio === b.abilityReadyRatio &&
+    a.abilityActive === b.abilityActive &&
+    a.abilityKind === b.abilityKind &&
     a.kills === b.kills &&
     a.maxCombo === b.maxCombo &&
     a.waveBanner === b.waveBanner &&
@@ -1235,6 +1241,10 @@ export default function App() {
     engineRef.current?.triggerDash();
   }, []);
 
+  const handleAbilityPress = useCallback(() => {
+    engineRef.current?.triggerAbility();
+  }, []);
+
   const handlePlayTabSound = useCallback(() => {
     audioRef.current?.playUiClick('tab');
   }, []);
@@ -1908,10 +1918,14 @@ export default function App() {
                 moveSideCap={moveSideCap}
                 aimSideLower={aimSideLower}
                 dashReadyRatio={hud.dashReadyRatio}
+                abilityReadyRatio={hud.abilityReadyRatio}
+                abilityActive={hud.abilityActive}
+                abilityKind={hud.abilityKind}
                 dashPos={mobileControls.dashPos}
                 dashScale={mobileControls.dashScale}
                 opacity={mobileControls.opacity}
                 onDashPress={handleDashPress}
+                onAbilityPress={handleAbilityPress}
               />
             </div>
           )}
