@@ -1,3 +1,4 @@
+import { ABILITY_BY_SHIP } from '../game/abilities';
 import { CSSProperties, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Lock, Rocket, X } from 'lucide-react';
 import {
@@ -330,6 +331,17 @@ function HangarModalInner({
                   {t('hangar.passive')}:{' '}
                 </span>
                 {t(`ship.${focusedShip}.passive` as TranslationKey)}
+              </div>
+
+              <div className="mt-2 w-full rounded border border-[#E888FF]/20 bg-[#101C30] px-2.5 py-2 text-[11px] leading-snug text-[#C8D0DC]">
+                <span className="font-semibold uppercase tracking-[0.06em] text-[#E888FF]">
+                  {t('hangar.ability')}:{' '}
+                </span>
+                <span className="font-semibold text-[#F4EFE6]">
+                  {t(`ability.${ABILITY_BY_SHIP[focusedShip as ShipId].kind}.name` as TranslationKey)}
+                </span>
+                {' — '}
+                {t(`ability.${ABILITY_BY_SHIP[focusedShip as ShipId].kind}.desc` as TranslationKey)}
               </div>
 
               <button
