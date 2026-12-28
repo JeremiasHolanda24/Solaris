@@ -1,4 +1,4 @@
-import { CSSProperties, memo, useRef } from 'react';
+import { CSSProperties, Fragment, memo, useRef } from 'react';
 import { RefreshCw, Skull } from 'lucide-react';
 import {
   UPGRADE_DEFS_BY_ID,
@@ -16,6 +16,7 @@ import {
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { TranslationKey, useI18n } from '../i18n';
 import type { RiskId } from '../game/risks';
+import { FramedUpgradeCard, FRAME_ACCENTS, type CardFrameColor } from './FramedUpgradeCard';
 import { UPGRADE_VISUALS } from './upgradeVisuals';
 
 export { UPGRADE_VISUALS } from './upgradeVisuals';
@@ -49,6 +50,12 @@ interface RarityPalette {
   badgeClass: string;
   labelKey: 'upgrade.rarity.common' | 'upgrade.rarity.rare' | 'upgrade.rarity.legendary';
 }
+
+const RARITY_FRAMES: Record<UpgradeRarity, CardFrameColor> = {
+  common: 'blue',
+  rare: 'purple',
+  legendary: 'gold',
+};
 
 const RARITY_PALETTES: Record<UpgradeRarity, RarityPalette> = {
   common: {
@@ -259,7 +266,7 @@ function UpgradeModalInner({
         style={wrapperStyle}
       >
       <div
-        className={`animate-modal-panel pointer-events-auto relative max-h-[94%] w-full max-w-[54rem] overflow-y-auto touch-pan-y rounded-sm border bg-[#0B1422] p-4 sm:p-6 ${headerBorderColor}`}
+        className={`animate-modal-panel pointer-events-auto relative max-h-[94%] w-full max-w-[60rem] overflow-y-auto touch-pan-y rounded-sm border bg-[#0B1422] p-4 sm:p-6 [@media(max-height:480px)]:p-3 ${headerBorderColor}`}
       >
         {/* Corner Brackets */}
         <span
@@ -312,18 +319,22 @@ function UpgradeModalInner({
             {t(isSuperior ? 'upgrade.title.superior' : 'upgrade.title.common')}
           </h2>
 
-          <p className="mt-0.5 text-xs sm:text-sm text-[#F4EFE6]/68">
+          <p className="mt-0.5 text-xs sm:text-sm text-[#F4EFE6]/68 [@media(max-height:480px)]:hidden">
             {t(isSuperior ? 'upgrade.subtitle.superior' : 'upgrade.subtitle.common')}
           </p>
 
           <div
             aria-hidden="true"
-            className={`mx-auto mt-2.5 sm:mt-3 h-px w-40 bg-gradient-to-r from-transparent ${headerRuleColor} to-transparent`}
+            className={`mx-auto mt-2.5 sm:mt-3 h-px w-40 bg-gradient-to-r from-transparent ${headerRuleColor} to-transparent [@media(max-height:480px)]:hidden`}
           />
         </div>
 
         {/* 3 Schematic Cards */}
-        <div className="mt-3.5 sm:mt-5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4">
+        <div
+          className={`mt-3.5 sm:mt-4 grid grid-cols-1 gap-2.5 sm:gap-3 ${
+            riskOffer && onSelectRisk ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+          }`}
+        >
           {choices.map((choice, idx) => {
             const { id, rarity } = choice;
             const def = UPGRADE_DEFS_BY_ID[id];
@@ -344,16 +355,60 @@ function UpgradeModalInner({
 
             const effectText = formatConcreteEffect(id, rarity, currentLvl, nextLvl, levelGain, t);
 
+            const frameAccent = FRAME_ACCENTS[RARITY_FRAMES[rarity]];
+            const framedIndicator = (
+              <span className="flex items-center gap-[2cqw]" style={{ color: frameAccent }}>
+                <span className="flex items-center gap-[1.6cqw]" aria-hidden="true">
+                  {Array.from({ length: def.maxLevel }).map((_, pipIdx) => (
+                    <span
+                      key={pipIdx}
+                      className="rotate-45 border border-current"
+                      style={{
+                        width: '2.4cqw',
+                        height: '2.4cqw',
+                        background:
+                          pipIdx < currentLvl
+                            ? 'currentColor'
+                            : pipIdx < nextLvl
+                              ? 'color-mix(in srgb, currentColor 35%, transparent)'
+                              : 'transparent',
+                        opacity: pipIdx < nextLvl ? 1 : 0.4,
+                      }}
+                    />
+                  ))}
+                </span>
+                <span
+                  className="font-mono font-semibold tabular-nums whitespace-nowrap"
+                  style={{ fontSize: 'clamp(8px, 4.4cqw, 11px)' }}
+                >
+                  {levelLabel}
+                </span>
+              </span>
+            );
+
             return (
+              <Fragment key={`${rerollSeq}-${id}`}>
+              <FramedUpgradeCard
+                frame={RARITY_FRAMES[rarity]}
+                title={t(meta.nameKey)}
+                srLabel={t(palette.labelKey)}
+                icon={<Icon />}
+                indicator={framedIndicator}
+                effect={effectText}
+                description={t(meta.descKey)}
+                onClick={() => onSelect(id)}
+                onHover={onHover}
+                className={`hidden sm:block ${isOpen ? 'animate-upgrade-card' : ''}`}
+                style={{ animationDelay: isOpen ? `${idx * 60}ms` : undefined }}
+              />
               <button
-                key={`${rerollSeq}-${id}`}
                 type="button"
                 onClick={() => onSelect(id)}
                 onMouseEnter={onHover}
                 style={{ animationDelay: isOpen ? `${idx * 60}ms` : undefined }}
                 className={`${
                   isOpen ? 'animate-upgrade-card' : ''
-                } group relative flex sm:flex-col items-center sm:items-stretch gap-3 sm:gap-0 overflow-hidden rounded-sm border p-3.5 sm:p-4 text-left sm:text-center transition-[transform,border-color,background-color] duration-150 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 ${palette.surfaceClass} ${palette.focusClass}`}
+                } sm:hidden group relative flex sm:flex-col items-center sm:items-stretch gap-3 sm:gap-0 overflow-hidden rounded-sm border p-3.5 sm:p-4 text-left sm:text-center transition-[transform,border-color,background-color] duration-150 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 ${palette.surfaceClass} ${palette.focusClass}`}
               >
                 {/* Legendary gentle opacity-only pulsing edge glow */}
                 {isLegendary && (
@@ -487,8 +542,31 @@ function UpgradeModalInner({
                   </p>
                 </div>
               </button>
+              </Fragment>
             );
           })}
+
+          {riskOffer && onSelectRisk && (
+            <FramedUpgradeCard
+              frame="red"
+              title={t(`risk.${riskOffer}.name` as TranslationKey)}
+              srLabel={t('upgrade.risk.title')}
+              icon={<Skull />}
+              indicator={
+                <span
+                  className="font-mono font-semibold uppercase tracking-[0.12em]"
+                  style={{ fontSize: 'clamp(8px, 4.4cqw, 11px)', color: FRAME_ACCENTS.red }}
+                >
+                  {t('upgrade.risk.title')}
+                </span>
+              }
+              effect={t(`risk.${riskOffer}.gain` as TranslationKey)}
+              description={`${t(`risk.${riskOffer}.cost` as TranslationKey)} ${t('upgrade.risk.replaces')}`}
+              onClick={onSelectRisk}
+              onHover={onHover}
+              className="hidden sm:block"
+            />
+          )}
         </div>
 
         {riskOffer && onSelectRisk && (
@@ -496,7 +574,7 @@ function UpgradeModalInner({
             type="button"
             onClick={onSelectRisk}
             onMouseEnter={onHover}
-            className="mt-3 flex w-full cursor-pointer items-start gap-3 rounded-sm border border-[#FF7B66]/55 bg-gradient-to-r from-[#2A1217] via-[#1B0F18] to-[#120C16] px-3 py-2.5 text-left transition-colors duration-150 hover:border-[#FF9D8C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF7B66]"
+            className="mt-3 flex sm:hidden w-full cursor-pointer items-start gap-3 rounded-sm border border-[#FF7B66]/55 bg-gradient-to-r from-[#2A1217] via-[#1B0F18] to-[#120C16] px-3 py-2.5 text-left transition-colors duration-150 hover:border-[#FF9D8C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF7B66]"
           >
             <Skull className="mt-0.5 h-5 w-5 shrink-0 text-[#FF7B66]" aria-hidden="true" />
             <span className="min-w-0">
@@ -540,7 +618,7 @@ function UpgradeModalInner({
             )}
           </div>
 
-          <p className="text-center sm:text-right font-mono text-[11px] text-[#F4EFE6]/50">
+          <p className="text-center sm:text-right font-mono text-[11px] text-[#F4EFE6]/50 [@media(max-height:480px)]:hidden">
             {t('upgrade.hint')}
           </p>
         </div>
