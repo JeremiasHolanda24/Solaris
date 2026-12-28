@@ -111,7 +111,117 @@ export function computeBiomeJumpPose(s: BiomeJumpState, w: number, h: number, ou
   return out;
 }
 
-/** Portal espacial magenta e dourado com anéis giratórios e desfazimento suave. */
+const PORTAL_BASE_RADIUS = 58;
+const PORTAL_CACHE_HALF = Math.ceil(PORTAL_BASE_RADIUS * 1.6);
+const PORTAL_CACHE_SIZE = PORTAL_CACHE_HALF * 2;
+
+let portalBackBaseCanvas: HTMLCanvasElement | null = null;
+let portalInnerRingCanvas: HTMLCanvasElement | null = null;
+let portalFrontEntryCanvas: HTMLCanvasElement | null = null;
+let portalFrontExitCanvas: HTMLCanvasElement | null = null;
+
+function ensurePortalCaches(): {
+  backBase: HTMLCanvasElement;
+  innerRing: HTMLCanvasElement;
+  frontEntry: HTMLCanvasElement;
+  frontExit: HTMLCanvasElement;
+} | null {
+  if (typeof document === 'undefined') return null;
+  if (!portalBackBaseCanvas) {
+    const c = document.createElement('canvas');
+    c.width = PORTAL_CACHE_SIZE;
+    c.height = PORTAL_CACHE_SIZE;
+    const g = c.getContext('2d');
+    if (g) {
+      const r = PORTAL_BASE_RADIUS;
+      g.translate(PORTAL_CACHE_HALF, PORTAL_CACHE_HALF);
+
+      const halo = g.createRadialGradient(0, 0, r * 0.35, 0, 0, r * 1.48);
+      halo.addColorStop(0, 'rgba(232, 121, 249, 0.72)');
+      halo.addColorStop(0.55, 'rgba(192, 38, 211, 0.42)');
+      halo.addColorStop(1, 'rgba(192, 38, 211, 0)');
+      g.fillStyle = halo;
+      g.beginPath();
+      g.arc(0, 0, r * 1.48, 0, Math.PI * 2);
+      g.fill();
+
+      const core = g.createRadialGradient(0, 0, 0, 0, 0, r * 0.94);
+      core.addColorStop(0, 'rgba(255, 242, 200, 0.88)');
+      core.addColorStop(0.32, 'rgba(232, 121, 249, 0.78)');
+      core.addColorStop(0.75, 'rgba(76, 29, 149, 0.92)');
+      core.addColorStop(1, 'rgba(232, 184, 75, 0.95)');
+      g.fillStyle = core;
+      g.beginPath();
+      g.arc(0, 0, r * 0.94, 0, Math.PI * 2);
+      g.fill();
+
+      g.strokeStyle = 'rgba(232, 184, 75, 0.96)';
+      g.lineWidth = 5.2;
+      g.beginPath();
+      g.arc(0, 0, r * 0.98, 0, Math.PI * 2);
+      g.stroke();
+    }
+    portalBackBaseCanvas = c;
+  }
+
+  if (!portalInnerRingCanvas) {
+    const c = document.createElement('canvas');
+    c.width = PORTAL_CACHE_SIZE;
+    c.height = PORTAL_CACHE_SIZE;
+    const g = c.getContext('2d');
+    if (g) {
+      const r = PORTAL_BASE_RADIUS;
+      g.translate(PORTAL_CACHE_HALF, PORTAL_CACHE_HALF);
+      g.strokeStyle = 'rgba(240, 171, 252, 0.9)';
+      g.lineWidth = 4.2;
+      g.setLineDash([r * 0.48, r * 0.24]);
+      g.beginPath();
+      g.arc(0, 0, r * 0.78, 0, Math.PI * 2);
+      g.stroke();
+    }
+    portalInnerRingCanvas = c;
+  }
+
+  const buildFront = (isEntry: boolean): HTMLCanvasElement => {
+    const c = document.createElement('canvas');
+    c.width = PORTAL_CACHE_SIZE;
+    c.height = PORTAL_CACHE_SIZE;
+    const g = c.getContext('2d');
+    if (g) {
+      const r = PORTAL_BASE_RADIUS;
+      const lipStart = isEntry ? Math.PI * 0.52 : -Math.PI * 0.48;
+      const lipEnd = isEntry ? Math.PI * 1.48 : Math.PI * 0.48;
+      g.translate(PORTAL_CACHE_HALF, PORTAL_CACHE_HALF);
+
+      g.strokeStyle = 'rgba(246, 220, 147, 0.95)';
+      g.lineWidth = 4.6;
+      g.setLineDash([r * 0.52, r * 0.3]);
+      g.beginPath();
+      g.arc(0, 0, r * 1.02, lipStart, lipEnd);
+      g.stroke();
+      g.setLineDash([]);
+
+      g.strokeStyle = 'rgba(217, 70, 239, 0.9)';
+      g.lineWidth = 3.2;
+      g.beginPath();
+      g.arc(0, 0, r * 0.9, lipStart + 0.08, lipEnd - 0.08);
+      g.stroke();
+    }
+    return c;
+  };
+
+  if (!portalFrontEntryCanvas) portalFrontEntryCanvas = buildFront(true);
+  if (!portalFrontExitCanvas) portalFrontExitCanvas = buildFront(false);
+
+  return {
+    backBase: portalBackBaseCanvas,
+    innerRing: portalInnerRingCanvas,
+    frontEntry: portalFrontEntryCanvas,
+    frontExit: portalFrontExitCanvas,
+  };
+}
+
+/** Portal espacial magenta e dourado com anéis giratórios em cache offscreen e desfazimento suave. */
 export function drawBiomePortal(
   ctx: CanvasRenderingContext2D,
   tr: BiomeJumpTransform,
@@ -129,74 +239,28 @@ export function drawBiomePortal(
   const alpha = smoothOpen * fade * fade;
   if (alpha <= 0.01) return;
 
+  const caches = ensurePortalCaches();
+  if (!caches) return;
+
   const expand = 1 + dissolveProgress * 0.42;
-  const radius = 58 * smoothOpen * expand;
+  const scale = smoothOpen * expand;
+  const half = PORTAL_CACHE_HALF;
 
   ctx.save();
   ctx.setTransform(tr.ws, 0, 0, tr.ws, tr.tx, tr.ty);
   ctx.translate(x, y);
   ctx.rotate(angle);
   // Perspectiva elíptica perpendicular à direção de viagem da nave
-  ctx.scale(0.46, 1);
+  ctx.scale(0.46 * scale, scale);
+  ctx.globalAlpha = alpha;
 
   if (layer === 'back') {
-    // Halo externo magenta difuso
-    const halo = ctx.createRadialGradient(0, 0, radius * 0.35, 0, 0, radius * 1.48);
-    halo.addColorStop(0, `rgba(232, 121, 249, ${(0.72 * alpha).toFixed(3)})`);
-    halo.addColorStop(0.55, `rgba(192, 38, 211, ${(0.42 * alpha).toFixed(3)})`);
-    halo.addColorStop(1, 'rgba(192, 38, 211, 0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 1.48, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Núcleo profundo do portal (vórtice magenta -> centro dourado)
-    const core = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.94);
-    core.addColorStop(0, `rgba(255, 242, 200, ${(0.88 * alpha).toFixed(3)})`);
-    core.addColorStop(0.32, `rgba(232, 121, 249, ${(0.78 * alpha).toFixed(3)})`);
-    core.addColorStop(0.75, `rgba(76, 29, 149, ${(0.92 * alpha).toFixed(3)})`);
-    core.addColorStop(1, `rgba(232, 184, 75, ${(0.95 * alpha).toFixed(3)})`);
-    ctx.fillStyle = core;
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 0.94, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Anel interno magenta girando anti-horário
-    ctx.save();
+    ctx.drawImage(caches.backBase, -half, -half, PORTAL_CACHE_SIZE, PORTAL_CACHE_SIZE);
     ctx.rotate(-time * 3.8);
-    ctx.strokeStyle = `rgba(240, 171, 252, ${(0.9 * alpha).toFixed(3)})`;
-    ctx.lineWidth = 4.2;
-    ctx.setLineDash([radius * 0.48, radius * 0.24]);
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 0.78, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    // Anel externo dourado sólido
-    ctx.strokeStyle = `rgba(232, 184, 75, ${(0.96 * alpha).toFixed(3)})`;
-    ctx.lineWidth = 5.2;
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 0.98, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.drawImage(caches.innerRing, -half, -half, PORTAL_CACHE_SIZE, PORTAL_CACHE_SIZE);
   } else {
-    // Borda frontal fixa do lado da nave (efeito 3D real ao entrar/sair) com traços dourados animados
-    const lipStart = isEntry ? Math.PI * 0.52 : -Math.PI * 0.48;
-    const lipEnd = isEntry ? Math.PI * 1.48 : Math.PI * 0.48;
-
-    ctx.strokeStyle = `rgba(246, 220, 147, ${(0.95 * alpha).toFixed(3)})`;
-    ctx.lineWidth = 4.6;
-    ctx.setLineDash([radius * 0.52, radius * 0.3]);
-    ctx.lineDashOffset = -time * 52;
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 1.02, lipStart, lipEnd);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.strokeStyle = `rgba(217, 70, 239, ${(0.9 * alpha).toFixed(3)})`;
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 0.9, lipStart + 0.08, lipEnd - 0.08);
-    ctx.stroke();
+    const front = isEntry ? caches.frontEntry : caches.frontExit;
+    ctx.drawImage(front, -half, -half, PORTAL_CACHE_SIZE, PORTAL_CACHE_SIZE);
   }
 
   ctx.restore();

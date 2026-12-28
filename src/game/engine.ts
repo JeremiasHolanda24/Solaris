@@ -817,8 +817,7 @@ export class SolarisEngine {
 
   // Cached transparent sprites (normal + ivory hit-flash silhouette)
   private sprites: Partial<Record<keyof typeof SPRITE_URLS, SpritePair>> = {};
-  private glowSpriteCache = new Map<string, Array<HTMLCanvasElement | undefined>>();
-  private glowSpriteCacheCount = 0;
+  private glowSpriteCache = new Map<string, HTMLCanvasElement>();
   private enemyThrusterCache = new Map<string, EnemyThrusterSpriteEntry>();
   private enemyCombinedCache = new Map<string, EnemyThrusterSpriteEntry>();
   private enemyRotatedSheetCache = new Map<string, RotatedSpriteSheet>();
@@ -831,6 +830,7 @@ export class SolarisEngine {
   private particleShardSheetCache = new Map<string, RotatedSpriteSheet>();
   private particleArcSheetCache = new Map<string, RotatedSpriteSheet>();
   private shockwaveSpriteCache = new Map<string, ShockwaveSpriteEntry>();
+  private eliteMarkerCache = new Map<EliteMod, HTMLCanvasElement>();
   private offscreenIndicatorCache = new Map<string, HTMLCanvasElement>();
   private overdriveSparkSheet: RotatedSpriteSheet | null = null;
   private repairRingSprite: HTMLCanvasElement | null = null;
@@ -5479,12 +5479,8 @@ export class SolarisEngine {
     );
   }
 
-  private getGlowSprite(color: string, radius: number): HTMLCanvasElement {
-    const safeR = Number.isFinite(radius) ? Math.max(1, radius) : 8;
-    const bucketIdx = Math.min(16, Math.max(1, Math.ceil(safeR / 8)));
-    const texR = bucketIdx * 8;
-    let buckets = this.glowSpriteCache.get(color);
-    const cached = buckets?.[bucketIdx];
+  private getGlowSprite(color: string, _radius: number): HTMLCanvasElement {
+    const cached = this.glowSpriteCache.get(color);
     if (cached) return cached;
     this.profFrameMarkers |= MARKER_GLOW_SPRITE;
 
@@ -5506,6 +5502,7 @@ export class SolarisEngine {
       rgb = trimmed;
     }
 
+    const texR = this.isLowMemDevice ? 48 : 64;
     const size = texR * 2;
     const canvas = document.createElement('canvas');
     canvas.width = size;
@@ -5521,14 +5518,18 @@ export class SolarisEngine {
       gctx.fillRect(0, 0, size, size);
     }
 
-    if (this.glowSpriteCacheCount < 160) {
-      if (!buckets) {
-        buckets = new Array<HTMLCanvasElement | undefined>(17);
-        this.glowSpriteCache.set(color, buckets);
+    if (this.glowSpriteCache.size >= 64) {
+      const oldestKey = this.glowSpriteCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldCanvas = this.glowSpriteCache.get(oldestKey);
+        if (oldCanvas) {
+          oldCanvas.width = 0;
+          oldCanvas.height = 0;
+        }
+        this.glowSpriteCache.delete(oldestKey);
       }
-      buckets[bucketIdx] = canvas;
-      this.glowSpriteCacheCount += 1;
     }
+    this.glowSpriteCache.set(color, canvas);
     return canvas;
   }
 
@@ -5629,9 +5630,8 @@ export class SolarisEngine {
     }
     this.ensureBgCache(w, h);
     if (
-      this.effectiveQuality === 'low' ||
-      !this.nebulaCache ||
-      this.nebulaCache.maxDim !== maxDim
+      this.effectiveQuality !== 'low' &&
+      (!this.nebulaCache || this.nebulaCache.maxDim !== maxDim)
     ) {
       this.rebuildNebulaCache(w, h);
     }
@@ -6941,13 +6941,19 @@ export class SolarisEngine {
 
     if (clearTransient) {
       this.floatingTextCache.clear();
-      if (this.glowSpriteCacheCount > 64) {
+      if (this.glowSpriteCache.size > 32) {
+        for (const c of this.glowSpriteCache.values()) {
+          c.width = 0;
+          c.height = 0;
+        }
         this.glowSpriteCache.clear();
-        this.glowSpriteCacheCount = 0;
       }
-    } else if (this.glowSpriteCacheCount > 112) {
+    } else if (this.glowSpriteCache.size > 48) {
+      for (const c of this.glowSpriteCache.values()) {
+        c.width = 0;
+        c.height = 0;
+      }
       this.glowSpriteCache.clear();
-      this.glowSpriteCacheCount = 0;
     }
   }
 
@@ -10277,12 +10283,7 @@ export class SolarisEngine {
     }
 
     // Cap rapid-only updates (combo, overdriveRatio, bossHpRatio, timers) to reduce React commit stalls
-    const devMem =
-      typeof navigator !== 'undefined'
-        ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
-        : undefined;
-    const minRapidIntervalMs =
-      this.benchmarkActive || (typeof devMem === 'number' && devMem > 0 && devMem <= 2) ? 250 : 150;
+    const minRapidIntervalMs = this.benchmarkActive || this.isLowMemDevice ? 250 : 150;
     if (!criticalChanged && now - this.lastHudEmitMs < minRapidIntervalMs) {
       this.hudDirty = true;
       return;
@@ -10434,7 +10435,9 @@ export class SolarisEngine {
       return;
     }
 
-    this.syncCanvasSize();
+    if (!this.resizeObserver) {
+      this.syncCanvasSize();
+    }
     this.applyScreenShakeTransform();
     const ctx = this.ctx;
     const w = this.width;
@@ -10938,9 +10941,19 @@ export class SolarisEngine {
 
     // Outer / middle / inner astrolabe meridian rings
     const oh = astro.outerHalf * zoneScale;
-    if (this.effectiveQuality === 'low' && astro.combinedLowCanvas) {
-      // Single axis-aligned blit on low quality (avoids 3 rotated full-height alpha passes/frame)
-      ctx.drawImage(astro.combinedLowCanvas, -oh, -oh, oh * 2, oh * 2);
+    if (
+      (this.effectiveQuality === 'low' || this.effectiveQuality === 'medium') &&
+      astro.combinedLowCanvas
+    ) {
+      // Single blit on low & medium quality (static on low, gently rotating on medium)
+      if (this.effectiveQuality === 'medium') {
+        ctx.save();
+        ctx.rotate(this.sceneryAnimTime * 0.032);
+        ctx.drawImage(astro.combinedLowCanvas, -oh, -oh, oh * 2, oh * 2);
+        ctx.restore();
+      } else {
+        ctx.drawImage(astro.combinedLowCanvas, -oh, -oh, oh * 2, oh * 2);
+      }
     } else {
       // Outer calibrated meridian ring (cached offscreen sprite)
       ctx.save();
@@ -10967,7 +10980,9 @@ export class SolarisEngine {
   }
 
   private ensureAstrolabeCache(minDim: number) {
-    const texScale = Math.max(1, Math.min(2, this.dpr * this.getRenderScale()));
+    const texScale = this.isLowMemDevice
+      ? 1
+      : Math.max(1, Math.min(2, this.dpr * this.getRenderScale()));
     const roundedMinDim = Math.round(minDim);
     const existing = this.astrolabeCache;
     if (
@@ -11081,7 +11096,7 @@ export class SolarisEngine {
     });
 
     let combinedLowCanvas: HTMLCanvasElement | null = null;
-    if (this.effectiveQuality === 'low') {
+    if (this.effectiveQuality === 'low' || this.effectiveQuality === 'medium') {
       combinedLowCanvas = makeLayer(outerHalf, (cctx) => {
         cctx.drawImage(outerCanvas, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
         cctx.drawImage(midCanvas, -midHalf, -midHalf, midHalf * 2, midHalf * 2);
@@ -12933,36 +12948,80 @@ export class SolarisEngine {
     return sheet;
   }
 
-  /** Anel colorido ao redor dos inimigos elite para o jogador reconhecer o perigo à distância. */
+  private getEliteMarkerSprite(mod: EliteMod): HTMLCanvasElement {
+    const cached = this.eliteMarkerCache.get(mod);
+    if (cached) return cached;
+    const size = 96;
+    const half = 48;
+    const r = 38;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const mctx = canvas.getContext('2d');
+    if (mctx) {
+      mctx.translate(half, half);
+      mctx.strokeStyle = ELITE_COLORS[mod];
+      mctx.lineWidth = 3.6;
+      if (mod === 'VOLATILE') {
+        mctx.setLineDash([6, 6]);
+      } else if (mod === 'SWIFT') {
+        mctx.setLineDash([14, 7]);
+      }
+      mctx.beginPath();
+      mctx.arc(0, 0, r, 0, Math.PI * 2);
+      mctx.stroke();
+    }
+    this.eliteMarkerCache.set(mod, canvas);
+    return canvas;
+  }
+
+  /** Anel colorido ao redor dos inimigos elite (sprites pré-renderizados, sem setLineDash por quadro). */
   private renderEliteMarkers(ctx: CanvasRenderingContext2D): void {
-    let drawn = false;
+    const ws = this.renderWs;
+    const wtX = this.renderWtX;
+    const wtY = this.renderWtY;
+    const cullMinX = this.viewMinX - 40;
+    const cullMaxX = this.viewMaxX + 40;
+    const cullMinY = this.viewMinY - 40;
+    const cullMaxY = this.viewMaxY + 40;
+    let transformDirty = false;
+    let hasDrawn = false;
+
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (!e.elite) continue;
-      if (
-        e.x < this.viewMinX - 40 ||
-        e.x > this.viewMaxX + 40 ||
-        e.y < this.viewMinY - 40 ||
-        e.y > this.viewMaxY + 40
-      ) {
+      if (e.x < cullMinX || e.x > cullMaxX || e.y < cullMinY || e.y > cullMaxY) {
         continue;
       }
-      if (!drawn) {
-        ctx.save();
-        drawn = true;
-      }
-      ctx.setTransform(this.renderWs, 0, 0, this.renderWs, this.renderWtX + e.x * this.renderWs, this.renderWtY + e.y * this.renderWs);
+      hasDrawn = true;
+      const sprite = this.getEliteMarkerSprite(e.elite);
       const pulse = 0.65 + 0.35 * Math.sin(this.ambientTime * 6 + e.id);
-      ctx.strokeStyle = ELITE_COLORS[e.elite];
+      const ringR = e.radius + 7 + pulse * 2;
+      const halfDraw = ringR * (48 / 38);
       ctx.globalAlpha = 0.55 + 0.35 * pulse;
-      ctx.lineWidth = 2.4;
-      ctx.setLineDash(e.elite === 'VOLATILE' ? [4, 4] : e.elite === 'SWIFT' ? [10, 5] : []);
-      ctx.lineDashOffset = -this.ambientTime * 24;
-      ctx.beginPath();
-      ctx.arc(0, 0, e.radius + 7 + pulse * 2, 0, Math.PI * 2);
-      ctx.stroke();
+
+      if (e.elite === 'ARMORED') {
+        if (transformDirty) {
+          ctx.setTransform(ws, 0, 0, ws, wtX, wtY);
+          transformDirty = false;
+        }
+        ctx.drawImage(sprite, e.x - halfDraw, e.y - halfDraw, halfDraw * 2, halfDraw * 2);
+      } else {
+        const ang = this.ambientTime * (e.elite === 'SWIFT' ? 1.1 : 0.75);
+        const ca = Math.cos(ang) * ws;
+        const sa = Math.sin(ang) * ws;
+        ctx.setTransform(ca, sa, -sa, ca, wtX + e.x * ws, wtY + e.y * ws);
+        transformDirty = true;
+        ctx.drawImage(sprite, -halfDraw, -halfDraw, halfDraw * 2, halfDraw * 2);
+      }
     }
-    if (drawn) ctx.restore();
+
+    if (hasDrawn) {
+      if (transformDirty) {
+        ctx.setTransform(ws, 0, 0, ws, wtX, wtY);
+      }
+      ctx.globalAlpha = 1;
+    }
   }
 
   private renderEnemies(ctx: CanvasRenderingContext2D): void {
