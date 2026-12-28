@@ -1,3 +1,4 @@
+import type { RiskId } from './game/risks';
 import { CSSProperties, Profiler, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -322,6 +323,7 @@ function loadGameplaySettings(): GameplaySettings {
 }
 
 const EMPTY_UPGRADE_CHOICES: readonly UpgradeChoice[] = [];
+const EMPTY_RISKS: readonly RiskId[] = [];
 const EMPTY_UPGRADES: Readonly<Record<string, number>> = {};
 
 const INITIAL_HUD: HudSnapshot = {
@@ -353,6 +355,8 @@ const INITIAL_HUD: HudSnapshot = {
   upgradeChoices: EMPTY_UPGRADE_CHOICES,
   upgradeRerolls: 1,
   upgradeRerollSeq: 0,
+  riskOffer: null,
+  risks: EMPTY_RISKS,
   upgrades: EMPTY_UPGRADES,
   upgradesVersion: 0,
   countdown: 0,
@@ -392,6 +396,8 @@ function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
     a.upgradeChoices === b.upgradeChoices &&
     a.upgradeRerolls === b.upgradeRerolls &&
     a.upgradeRerollSeq === b.upgradeRerollSeq &&
+    a.riskOffer === b.riskOffer &&
+    a.risks === b.risks &&
     a.upgradesVersion === b.upgradesVersion &&
     a.countdown === b.countdown &&
     a.shipId === b.shipId &&
@@ -1433,6 +1439,10 @@ export default function App() {
     engineRef.current?.selectUpgrade(id);
   }, []);
 
+  const handleSelectRisk = useCallback(() => {
+    engineRef.current?.selectRisk();
+  }, []);
+
   const handleRerollUpgrades = useCallback(() => {
     engineRef.current?.rerollUpgrades();
   }, []);
@@ -2009,6 +2019,8 @@ export default function App() {
             choices={hud.upgradeChoices}
             rerolls={hud.upgradeRerolls}
             rerollSeq={hud.upgradeRerollSeq}
+            riskOffer={hud.riskOffer}
+            onSelectRisk={handleSelectRisk}
             upgrades={hud.upgrades}
             hudScale={hudScale}
             hudOpacity={hudOpacity}
