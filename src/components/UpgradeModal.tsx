@@ -266,28 +266,28 @@ function UpgradeModalInner({
         style={wrapperStyle}
       >
       <div
-        className={`animate-modal-panel pointer-events-auto relative max-h-[94%] w-full max-w-[60rem] overflow-y-auto touch-pan-y rounded-sm border bg-[#0B1422] p-4 sm:p-6 [@media(max-height:480px)]:p-3 ${headerBorderColor}`}
+        className={`animate-modal-panel pointer-events-auto relative max-h-[94%] w-full max-w-[60rem] overflow-y-auto touch-pan-y rounded-sm border bg-[#0B1422] p-4 sm:border-transparent sm:bg-transparent sm:p-1 [@media(max-height:480px)]:p-1 ${headerBorderColor}`}
       >
         {/* Corner Brackets */}
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute top-1.5 left-1.5 h-3 w-3 border-t-2 border-l-2 ${headerCornerColor}`}
+          className={`pointer-events-none sm:hidden absolute top-1.5 left-1.5 h-3 w-3 border-t-2 border-l-2 ${headerCornerColor}`}
         />
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute top-1.5 right-1.5 h-3 w-3 border-t-2 border-r-2 ${headerCornerColor}`}
+          className={`pointer-events-none sm:hidden absolute top-1.5 right-1.5 h-3 w-3 border-t-2 border-r-2 ${headerCornerColor}`}
         />
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute bottom-1.5 left-1.5 h-3 w-3 border-b-2 border-l-2 ${headerCornerColor}`}
+          className={`pointer-events-none sm:hidden absolute bottom-1.5 left-1.5 h-3 w-3 border-b-2 border-l-2 ${headerCornerColor}`}
         />
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute bottom-1.5 right-1.5 h-3 w-3 border-b-2 border-r-2 ${headerCornerColor}`}
+          className={`pointer-events-none sm:hidden absolute bottom-1.5 right-1.5 h-3 w-3 border-b-2 border-r-2 ${headerCornerColor}`}
         />
 
-        {/* Header */}
-        <div className="text-center">
+        {/* Header (só visível no celular em pé; nas telas largas fica apenas para leitores de tela) */}
+        <div className="text-center sm:sr-only">
           <div className="mx-auto flex max-w-xs items-center justify-center gap-2.5">
             <span
               aria-hidden="true"
@@ -331,7 +331,7 @@ function UpgradeModalInner({
 
         {/* 3 Schematic Cards */}
         <div
-          className={`mt-3.5 sm:mt-4 grid grid-cols-1 gap-2.5 sm:gap-3 ${
+          className={`mt-3.5 sm:mt-0 grid grid-cols-1 gap-2.5 sm:gap-3 ${
             riskOffer && onSelectRisk ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
           }`}
         >
@@ -561,7 +561,7 @@ function UpgradeModalInner({
                 </span>
               }
               effect={t(`risk.${riskOffer}.gain` as TranslationKey)}
-              description={`${t(`risk.${riskOffer}.cost` as TranslationKey)} ${t('upgrade.risk.replaces')}`}
+              description={t(`risk.${riskOffer}.cost` as TranslationKey)}
               onClick={onSelectRisk}
               onHover={onHover}
               className="hidden sm:block"
@@ -595,7 +595,7 @@ function UpgradeModalInner({
         )}
 
         {/* Reroll Action & Shortcut Hint */}
-        <div className="mt-4 sm:mt-5 flex flex-col sm:flex-row items-center justify-between gap-2.5 border-t border-[#F4EFE6]/10 pt-3">
+        <div className="mt-4 sm:mt-3 flex flex-col sm:flex-row items-center justify-between sm:justify-center sm:gap-8 gap-2.5 border-t sm:border-t-0 border-[#F4EFE6]/10 pt-3 sm:pt-0">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
@@ -618,8 +618,11 @@ function UpgradeModalInner({
             )}
           </div>
 
-          <p className="text-center sm:text-right font-mono text-[11px] text-[#F4EFE6]/50 [@media(max-height:480px)]:hidden">
+          <p className="text-center sm:text-left font-mono text-[11px] text-[#F4EFE6]/50 [@media(max-height:480px)]:hidden">
             {t('upgrade.hint')}
+            {riskOffer && onSelectRisk && (
+              <span className="hidden sm:block text-[#FF9D8C]/80">{t('upgrade.risk.replacesShort')}</span>
+            )}
           </p>
         </div>
       </div>

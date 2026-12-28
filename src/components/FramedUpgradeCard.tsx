@@ -65,7 +65,7 @@ export function FramedUpgradeCard({
       onMouseEnter={onHover}
       aria-label={ariaLabel}
       style={{ containerType: 'inline-size', ...style }}
-      className={`group relative mx-auto aspect-[610/862] w-full max-w-[min(17.5rem,calc((100dvh-10rem)*0.7077))] cursor-pointer select-none text-center transition-transform duration-150 hover:-translate-y-0.5 active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4EFE6] ${className}`}
+      className={`group relative mx-auto aspect-[610/862] w-full max-w-[min(17.5rem,calc((100dvh-6.5rem)*0.7077))] cursor-pointer select-none text-center transition-transform duration-150 hover:-translate-y-0.5 active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4EFE6] ${className}`}
     >
       <img
         src={FRAME_URLS[frame]}
@@ -77,10 +77,10 @@ export function FramedUpgradeCard({
       {srLabel && <span className="sr-only">{srLabel}</span>}
 
       {/* Barra de título */}
-      <div className="absolute left-[16%] right-[16%] top-[7.6%] flex h-[6.8%] items-center justify-center">
+      <div className="absolute left-[14%] right-[14%] top-[7.6%] flex h-[6.8%] items-center justify-center">
         <h3
           className="w-full truncate font-display font-semibold tracking-wide text-[#F4EFE6]"
-          style={{ fontSize: 'clamp(10px, 6.4cqw, 15px)' }}
+          style={{ fontSize: 'clamp(9px, 5.1cqw, 14px)' }}
         >
           {title}
         </h3>
@@ -99,8 +99,8 @@ export function FramedUpgradeCard({
         </div>
         {indicator}
         <p
-          className="font-mono font-semibold leading-tight"
-          style={{ fontSize: 'clamp(9px, 5.6cqw, 12.5px)' }}
+          className="text-balance font-mono font-semibold leading-tight"
+          style={{ fontSize: 'clamp(9px, 5.3cqw, 12.5px)' }}
         >
           {effect}
         </p>
