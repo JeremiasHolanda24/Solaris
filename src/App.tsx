@@ -1436,9 +1436,8 @@ export default function App() {
     }
     setShowTutorial(false);
     engineRef.current?.setTutorialActive(false);
-    if (!disableFutureTutorial) {
-      engineRef.current?.startInteractiveTutorial();
-    }
+    // "Não mostrar de novo" vale a partir da próxima partida: esta ainda faz o tutorial interativo.
+    engineRef.current?.startInteractiveTutorial();
     engineRef.current?.togglePause();
   }, [disableFutureTutorial]);
 
